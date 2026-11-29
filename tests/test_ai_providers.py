@@ -255,3 +255,148 @@ def test_ollama_env_url_g4f_prefix_and_nag_filter(monkeypatch):
     assert g4f_res.backend == "g4f"
     assert g4f_res.ok is False
     assert "non-text or signup prompt" in (g4f_res.error or "")
+
+
+def test_official_anthropic_mistral_xai_custom_and_model_integrity(monkeypatch) -> None:
+    for slug, cfg in wb_ai.AI_PROVIDER_PRESETS.items():
+        all_models = [cfg["default_model"], *cfg.get("models", [])]
+        assert all(isinstance(m, str) and m.strip() for m in all_models), f"Invalid model in {slug}: {all_models}"
+        assert cfg["base_url"].startswith(("http://", "https://"))
+
+    class _ListErrResp:
+        status_code = 404
+        text = "not found"
+
+        @staticmethod
+        def json():
+            return [{"error": {"code": 404, "message": "Model not found on Google API"}}]
+
+    assert wb_ai._extract_http_error_detail(_ListErrResp()) == "Model not found on Google API"
+    assert "503" in (wb_ai._diagnose_ai_error("RuntimeError", "HTTP 503: UNAVAILABLE") or "")
+
+    assert wb_ai.AI_PROVIDER_PRESETS["anthropic"]["backend"] == "anthropic"
+    assert wb_ai.find_ai_provider("claude").id == "anthropic"
+    assert wb_ai.find_ai_provider("grok").id == "xai"
+    assert wb_ai.find_ai_provider("mistral").base_url == "https://api.mistral.ai/v1"
+
+    captured = []
+
+    def _fake_http(endpoint: str, *, headers, payload, timeout: float):
+        captured.append({"endpoint": endpoint, "headers": headers, "payload": payload})
+        if endpoint.endswith("/messages"):
+            return {"content": [{"type": "text", "text": "Claude OK"}]}
+        return {"choices": [{"message": {"content": "Official OK"}}]}
+
+    monkeypatch.setattr(wb_ai, "_post_json_http", _fake_http)
+
+    ant_res = wb_ai.generate_completion("Ping", mode="paid", provider="anthropic", api_key="sk-ant-wb")
+    assert ant_res.ok is True
+    assert ant_res.backend == "anthropic"
+    assert captured[-1]["endpoint"] == "https://api.anthropic.com/v1/messages"
+    assert captured[-1]["headers"]["x-api-key"] == "sk-ant-wb"
+    assert captured[-1]["headers"]["anthropic-version"] == "2023-06-01"
+
+    custom_res = wb_ai.generate_completion(
+        "Ping",
+        provider="custom",
+        api_key="sk-wb-custom",
+        base_url="https://api.x.ai/v1",
+        model="grok-3-mini",
+    )
+    assert custom_res.ok is True
+    assert captured[-1]["endpoint"] == "https://api.x.ai/v1/chat/completions"
+    assert captured[-1]["headers"]["Authorization"] == "Bearer sk-wb-custom"
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "AIza-wb-fallback")
+    gem_res = wb_ai.test_ai_provider("gemini", mode="paid", timeout=3.0)
+    assert gem_res.success is True
+    assert captured[-1]["headers"]["Authorization"] == "Bearer AIza-wb-fallback"
+
+
+def test_g4f_pool_scan_non_chat_filter_and_mcp_cli_forwarding(tmp_path: Path, capsys, monkeypatch) -> None:
+    cake_prov = type(
+        "Pollinations",
+        (),
+        {"working": True, "needs_auth": False, "default_model": "openai"},
+    )
+    media_prov = type(
+        "PollinationsAudio",
+        (),
+        {"working": True, "needs_auth": False, "default_model": "openai-audio"},
+    )
+    good_prov = type(
+        "Yqcloud",
+        (),
+        {"working": True, "needs_auth": False, "default_model": "gpt-4"},
+    )
+
+    def _make_client(provider=None):
+        class _C:
+            class chat:
+                class completions:
+                    @staticmethod
+                    def create(**kwargs):
+                        if provider is cake_prov:
+                            raise RuntimeError("HTTP 402: No cake credits. Bake proof-of-work cakes.")
+                        if provider is media_prov:
+                            raise AssertionError("Non-chat audio provider should be excluded")
+                        return types.SimpleNamespace(
+                            choices=[types.SimpleNamespace(message=types.SimpleNamespace(content="OK"))]
+                        )
+
+        return _C()
+
+    fake_ns = types.SimpleNamespace(
+        __providers__=[cake_prov, media_prov, good_prov],
+        Pollinations=cake_prov,
+        PollinationsAudio=media_prov,
+        Yqcloud=good_prov,
+    )
+    monkeypatch.setattr(wb_ai, "_load_g4f_modules", lambda: (fake_ns, _make_client))
+    monkeypatch.setattr(wb_ai, "FREE_G4F_CANDIDATES", ("Pollinations", "Yqcloud"))
+
+    order = wb_ai._g4f_fallback_order()
+    assert order == ["Pollinations", "Yqcloud"]
+
+    pool_test = wb_ai.test_ai_provider("g4f", mode="free", timeout=3.0)
+    assert pool_test.success is True
+    assert pool_test.provider == "Yqcloud"
+
+    scanned = wb_ai.quick_scan_ai_providers(timeout=2.0)
+    assert all(r.provider != "PollinationsAudio" for r in scanned)
+    assert scanned[0].success is True and scanned[0].provider == "Yqcloud"
+    cake_fail = [r for r in scanned if r.provider == "Pollinations"][0]
+    assert "cake" in (cake_fail.hint or "").lower()
+
+    monkeypatch.setattr(wb_ai, "_load_g4f_modules", lambda: None)
+    assert wb_ai.get_g4f_version() is None
+    monkeypatch.setattr(
+        wb_ai,
+        "_post_json_http",
+        lambda endpoint, *, headers, payload, timeout: {"content": [{"type": "text", "text": "MCP WB OK"}]},
+    )
+
+    srv = WBMCPServer(tracker_db=str(tmp_path / "ai_mcp_ant.db"))
+    mcp_res = srv.handle_request({
+        "jsonrpc": "2.0",
+        "id": 105,
+        "method": "tools/call",
+        "params": {
+            "name": "wb_ai_providers",
+            "arguments": {
+                "action": "test",
+                "mode": "paid",
+                "provider": "anthropic",
+                "api_key": "sk-ant-wb-mcp",
+            },
+        },
+    })
+    assert mcp_res["result"]["structuredContent"]["success"] is True
+    assert mcp_res["result"]["structuredContent"]["backend"] == "anthropic"
+
+    capsys.readouterr()
+    rc = cli_main(["ai", "--test", "--mode", "paid", "-p", "anthropic", "--key", "sk-ant-wb-cli", "--json"])
+    assert rc == 0
+    cli_out = json.loads(capsys.readouterr().out)
+    assert cli_out["backend"] == "anthropic" and cli_out["success"] is True

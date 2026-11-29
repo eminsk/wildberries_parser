@@ -6,13 +6,13 @@
   <b>Универсальный комплекс Wildberries: Sync/Async SDK + Интерактивный Telegram-бот (`WBTelegramBot`) + Автономный Windows .exe GUI + CDN-роутер + WB Кошелёк + Трекер позиций + Умные отзывы + Бесплатный/Платный AI (`g4f` / Ollama / OpenAI / DeepSeek / OpenRouter) + 13 команд CLI + 9 инструментов MCP</b>
 </p>
 
-[![Релиз](https://img.shields.io/badge/релиз-v2.6.1-7c3aed.svg?style=flat&logo=github)](https://github.com/eminsk/wildberries_parser/releases/tag/v2.6.1)
+[![Релиз](https://img.shields.io/badge/релиз-v2.6.2-7c3aed.svg?style=flat&logo=github)](https://github.com/eminsk/wildberries_parser/releases/tag/v2.6.2)
 [![Документация](https://img.shields.io/badge/документация-RU_%2F_EN-7c3aed.svg?style=flat)](https://eminsk.github.io/wb-sdk-pro.html)
 [![Бесплатный тест прокси 3 часа](https://img.shields.io/badge/Прокси_без_VPN-Тест_3_часа_бесплатно-00C853?style=flat&logo=cloudflare&logoColor=white)](https://mobileproxy.rent/user.html?free&p=279117)
 [![PyPI](https://img.shields.io/pypi/v/wb-sdk-pro.svg?style=flat&logo=pypi&color=blue)](https://pypi.org/project/wb-sdk-pro/)
 [![Python](https://img.shields.io/badge/python-3.8%20--%203.16+%20%7C%20PyPy%20%7C%20No--GIL-3776AB.svg?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![uv](https://img.shields.io/badge/uv-package%20manager-DE5FE9.svg?style=flat)](https://github.com/astral-sh/uv)
-[![Тесты](https://img.shields.io/badge/pytest-52%20passed%20%C3%97%2018%20runtimes-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/wildberries_parser/tree/master/tests)
+[![Тесты](https://img.shields.io/badge/pytest-54%20passed%20%C3%97%2018%20runtimes-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/wildberries_parser/tree/master/tests)
 [![Desktop GUI](https://img.shields.io/badge/Desktop%20GUI-Windows%20.exe%20%7C%207%20Вкладок%20%7C%20CustomTkinter-blueviolet.svg?style=flat)](https://github.com/eminsk/wildberries_parser#desktop-gui)
 [![MCP](https://img.shields.io/badge/MCP-9%20инструментов%20JSON--RPC%202.0-00C853.svg?style=flat)](https://github.com/eminsk/wildberries_parser#mcp-server-for-ai-agents)
 [![Telegram Канал](https://img.shields.io/badge/Telegram_Канал-@avito__sdk__pro-26A5E4?style=flat&logo=telegram&logoColor=white)](https://t.me/avito_sdk_pro)
@@ -66,8 +66,8 @@
 4. **Умные отзывы + Гибридный движок Бесплатных/Платных AI (`reviews.py`, `ai.py`, из `wb_smart_review` + `testg4f`):**
    - Переводит `nm_id` → `root_id` через CDN `card.json` и забирает отзывы с `feedbacks1/2`, фильтрует по цвету (`nm_id`) или всей карточке (`root_id`).
    - **Без ключа и без интернета (Оффлайн):** статистика размерности (`matchingSize`), оценки `1★–5★`, теги (`bables_tags`) и группировка плюсов/минусов.
-   - **Бесплатные модели (без API-ключей, `wb-sdk-pro[ai]`):** интеграция `g4f` — каталог провайдеров (`Yqcloud`, `Airforce`, `LLM7`, `GLM`, `DeepInfra`, `Cerebras` и др.), диагностика ошибок/задержки (`Health Check` 401/402/403/Timeout), автоперебор живых провайдеров + бесплатный локальный **Ollama** (`OLLAMA_BASE_URL`) / **LM Studio**.
-   - **Платные и гибридные API:** встроенные пресеты **OpenAI** (`OPENAI_API_KEY`), **DeepSeek** (`DEEPSEEK_API_KEY`), **OpenRouter** (`OPENROUTER_API_KEY`, включая модели `:free`), **ProxyAPI** (`PROXYAPI_API_KEY`), **Groq** (`openai/gpt-oss-20b`, `GROQ_API_KEY`), **Google Gemini** (`gemini-3.8-flash`, `GEMINI_API_KEY`) или любой кастомный `base_url`.
+   - **Бесплатные модели (без API-ключей, `wb-sdk-pro[ai]`):** интеграция **`g4f>=9.0.3`** — каталог и живой скан провайдеров (`Yqcloud`, `KiloCode`, `G4FSpace`, `Cloudflare`, `GLM`, `DeepInfra` и др.), диагностика ошибок/задержки (`Health Check` 401/402/403/503/Timeout), автоперебор живых провайдеров + бесплатный локальный **Ollama** (`OLLAMA_BASE_URL`) / **LM Studio**.
+   - **Официальные и гибридные API:** встроенные пресеты **OpenAI** (`OPENAI_API_KEY`), **Anthropic Claude** (`/v1/messages`, `ANTHROPIC_API_KEY`), **Google Gemini** (`gemini-flash-latest`, `GEMINI_API_KEY`), **DeepSeek** (`DEEPSEEK_API_KEY`), **Mistral AI** (`MISTRAL_API_KEY`), **xAI Grok** (`XAI_API_KEY`), **OpenRouter** (`google/gemma-4-31b-it:free`, `OPENROUTER_API_KEY`), **ProxyAPI** (`PROXYAPI_API_KEY`), **Groq** (`openai/gpt-oss-20b`, `GROQ_API_KEY`) или любой кастомный `base_url`.
 
 5. **Трекер цен, Excel-отчёты и интерактивный Telegram-бот (`tracker.py`, `export.py`, `config.py`, `telegram.py`):**
    - Потокобезопасная история цен и отслеживание снижения цены в SQLite (`wb_latest_prices`, `wb_price_history`).
@@ -208,15 +208,19 @@ print(reply.provider, reply.tier, reply.content)
 
 | Пресет (`--provider`) | Уровень | Модель по умолчанию | Env-переменная | Base URL |
 |---|---|---|---|---|
-| `g4f` / `Yqcloud`, `Airforce`, `LLM7`... | **Free** (без ключа) | модель провайдера | — *(нужен `[ai]`)* | динамические `g4f` |
+| `g4f` / `Yqcloud`, `KiloCode`, `G4FSpace`... | **Free** (без ключа) | авто по провайдеру | — *(нужен `[ai]`)* | динамические `g4f>=9.0.3` |
 | `ollama` | **Local Free** | `llama3.2` | `OLLAMA_BASE_URL` | `http://localhost:11434/v1` |
 | `lmstudio` | **Local Free** | `local-model` | `LMSTUDIO_BASE_URL` | `http://localhost:1234/v1` |
-| `openrouter` | **Hybrid** (`:free` + Paid) | `deepseek/deepseek-chat-v3-0324:free` | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/v1` |
+| `openrouter` | **Hybrid** (`:free` + Paid) | `google/gemma-4-31b-it:free` | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/v1` |
 | `groq` | **Hybrid** (Free + Paid) | `openai/gpt-oss-20b` | `GROQ_API_KEY` | `https://api.groq.com/openai/v1` |
-| `gemini` | **Hybrid** (Free + Paid) | `gemini-3.8-flash` | `GEMINI_API_KEY` | `https://generativelanguage.googleapis.com/v1beta/openai` |
-| `openai` | **Paid** | `gpt-4o-mini` | `OPENAI_API_KEY` | `https://api.openai.com/v1` |
-| `deepseek` | **Paid** | `deepseek-chat` | `DEEPSEEK_API_KEY` | `https://api.deepseek.com/v1` |
+| `gemini` | **Hybrid** (Official) | `gemini-flash-latest` | `GEMINI_API_KEY` | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| `openai` | **Paid** (Official) | `gpt-4o-mini` | `OPENAI_API_KEY` | `https://api.openai.com/v1` |
+| `anthropic` | **Paid** (Official) | `claude-sonnet-4-20250514` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com/v1` |
+| `deepseek` | **Paid** (Official) | `deepseek-chat` | `DEEPSEEK_API_KEY` | `https://api.deepseek.com/v1` |
+| `mistral` | **Paid** (Official) | `mistral-small-latest` | `MISTRAL_API_KEY` | `https://api.mistral.ai/v1` |
+| `xai` | **Paid** (Official) | `grok-3-mini` | `XAI_API_KEY` | `https://api.x.ai/v1` |
 | `proxyapi` | **Paid** (РФ) | `gpt-4o-mini` | `PROXYAPI_API_KEY` | `https://api.proxyapi.ru/openai/v1` |
+| `custom` | **Paid** (Custom) | `gpt-4o-mini` | `WB_AI_KEY` | ваш OpenAI-Compat URL |
 
 ---
 
@@ -240,7 +244,7 @@ uv run python run_gui.py
 1. **🔍 Парсер:** ссылки на товары, артикулы, продавцы (`/seller/...`), поисковые запросы, фильтры цен/скидок/рейтинга и белых/чёрных ключевых слов, мониторинг 24/7.
 2. **📦 Каталог товаров:** живые карточки с ценами, ценой по WB Кошельку (`💳`), снижением цены (`📉`) и экспортом в **Excel `.xlsx`**, **✈ Excel → TG**, CSV и JSON.
 3. **📈 Позиции (Rank):** пакетная проверка пар `артикул : запрос`, выбор сортировки, история динамики (`▲`/`▼`), экспорт в Excel и **✈ Позиции → TG**.
-4. **💬 Умные отзывы + AI:** выбор режима (`Авто`, `Бесплатно g4f`, `Платный API`, `Локальный Ollama`, `Оффлайн`), выбор провайдера, кнопка **⚡ Проверить AI**, экспорт отзывов в **📊 Excel (`reviews_to_excel`)** и отправка в **✈ TG**.
+4. **💬 Умные отзывы + AI:** выбор режима (`Авто`, `Бесплатно g4f`, `Платный API`, `Локальный Ollama`, `Оффлайн`), выбор провайдера (включая **Anthropic Claude**, **Gemini**, **Mistral**, **xAI**, **Custom API**), кнопки **🔍 Скан g4f** и **⚡ Проверить AI**, экспорт отзывов в **📊 Excel (`reviews_to_excel`)** и отправка в **✈ TG**.
 5. **🌐 Прокси и Сессия:** выбор региона (`dest`), прокси HTTP/SOCKS5, **URL/ключ смены IP MobileProxy.rent** (с кнопкой бесплатного 3-часового теста), `cookies` и `x_wbaas_token`, кнопка проверки пинга CDN и живых ставок WB Кошелька.
 6. **✈️ Telegram:** изолированный прокси для Telegram, **запуск интерактивного `WBTelegramBot` одной кнопкой** (live-поллинг прямо из GUI) и тест доставки алертов.
 7. **📋 Журнал (и ☕ Донат в шапке):** логи парсинга и ротации IP в реальном времени, автосохранение настроек в `storage/gui_config.json`.

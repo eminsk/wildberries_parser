@@ -1653,7 +1653,7 @@ wheels = [
 
 [[package]]
 name = "g4f"
-version = "8.9.4"
+version = "9.0.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp", version = "3.10.11", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.9'" },
@@ -1667,9 +1667,9 @@ dependencies = [
     { name = "requests", version = "2.32.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.9.*'" },
     { name = "requests", version = "2.34.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/14/2d/1e97164c5c7de6ee115434960c40ad63c8fde2ebc4acc444dc7beec203e6/g4f-8.9.4.tar.gz", hash = "sha256:0d0557ab7db97b19cce5c09d6d01768764ad53c7ebeb9be3a055c2ba6b8eed76", size = 915015, upload-time = "2026-11-25T20:07:32.626Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/02/38/65074106e0fa8104359b5c53f01d40bb94486177241b525eb3d79c6dff7d/g4f-9.0.3.tar.gz", hash = "sha256:dc293b35522734fa455341ded9204ce0b7a8dca4868dac99e121a40787d7818b", size = 904486, upload-time = "2026-11-29T19:32:41.93Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fa/2a/495414cd5c88b530fa17d2492c36bf7eb2eca5d7768f6b04c343dff288a1/g4f-8.9.4-py3-none-any.whl", hash = "sha256:c082e64cb5d8a44cffce223920e4bd9a7e2b91d64d1183e6b2338e9461d4fd5c", size = 1012655, upload-time = "2026-11-25T20:07:30.459Z" },
+    { url = "https://files.pythonhosted.org/packages/92/53/5495f1279111e5cdfe70a19633abf379a8b27ed9c0877bd288a8f2e0df7c/g4f-9.0.3-py3-none-any.whl", hash = "sha256:e2ac71472b03419201b0eb851ac90148815af7129c03e9490a23ef24255dba0f", size = 997101, upload-time = "2026-11-29T19:32:39.425Z" },
 ]
 
 [[package]]
@@ -4429,7 +4429,7 @@ wheels = [
 
 [[package]]
 name = "wb-sdk-pro"
-version = "2.6.1"
+version = "2.6.2"
 source = { editable = "." }
 dependencies = [
     { name = "httpx", extra = ["http2"] },
@@ -4501,9 +4501,9 @@ requires-dist = [
     { name = "curl-cffi", marker = "extra == 'tls'", specifier = ">=0.7.0" },
     { name = "customtkinter", marker = "extra == 'all'", specifier = ">=5.2.0" },
     { name = "customtkinter", marker = "extra == 'gui'", specifier = ">=5.2.0" },
-    { name = "g4f", marker = "extra == 'ai'", specifier = ">=0.4.0" },
-    { name = "g4f", marker = "extra == 'all'", specifier = ">=0.4.0" },
-    { name = "g4f", marker = "extra == 'free-ai'", specifier = ">=0.4.0" },
+    { name = "g4f", marker = "extra == 'ai'", specifier = ">=9.0.3" },
+    { name = "g4f", marker = "extra == 'all'", specifier = ">=9.0.3" },
+    { name = "g4f", marker = "extra == 'free-ai'", specifier = ">=9.0.3" },
     { name = "httpx", extras = ["http2"], specifier = ">=0.27.0" },
     { name = "openpyxl", specifier = ">=3.1.0" },
     { name = "pandas", marker = "extra == 'all'", specifier = ">=2.0.0" },

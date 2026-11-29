@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "wb-sdk-pro"
-version = "2.6.1"
+version = "2.6.2"
 description = "Универсальный парсер Wildberries и Python SDK (Sync/Async): интерактивный Telegram-бот (WBTelegramBot), 13 команд CLI, 9 инструментов MCP, бесплатный/платный AI (g4f, Ollama, OpenAI, DeepSeek, OpenRouter) и 7-вкладочный Desktop GUI (Windows .exe) — CDN-карточки, feedbacks1/2, WB Кошелёк, позиции, отзывы и Excel"
 readme = "README.md"
 authors = [
@@ -65,10 +65,10 @@ dependencies = [
 
 [project.optional-dependencies]
 ai = [
-    "g4f>=0.4.0",
+    "g4f>=9.0.3",
 ]
 free-ai = [
-    "g4f>=0.4.0",
+    "g4f>=9.0.3",
 ]
 tls = [
     "curl-cffi>=0.7.0",
@@ -89,7 +89,7 @@ all = [
     "customtkinter>=5.2.0",
     "pillow>=10.0.0",
     "pandas>=2.0.0",
-    "g4f>=0.4.0",
+    "g4f>=9.0.3",
 ]
 
 [dependency-groups]
@@ -118,6 +118,7 @@ exclude = [
     "/_local_drafts*",
     "/dist*",
     "/build*",
+    "/packaging*",
     "/storage*",
     "/result*",
     "/*.db",

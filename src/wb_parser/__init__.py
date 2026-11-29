@@ -16,7 +16,7 @@ Supports CPython 3.8-3.16, PyPy 3.8-3.12, and Free-Threaded No-GIL (3.13t-3.16t)
 
 from __future__ import annotations
 
-__version__ = "2.6.1"
+__version__ = "2.6.2"
 
 from wb_parser.ai import (
     AI_PROVIDER_PRESETS,
@@ -25,10 +25,13 @@ from wb_parser.ai import (
     AIProviderInfo,
     AIProviderResult,
     FREE_G4F_CANDIDATES,
+    fetch_g4f_provider_models,
     find_ai_provider,
     generate_completion,
+    get_g4f_version,
     is_g4f_available,
     list_ai_providers,
+    list_g4f_providers,
     quick_scan_ai_providers,
     test_ai_provider,
 )
@@ -158,12 +161,15 @@ __all__ = [
     "extract_seller_id",
     "extract_wbaas_user_agent",
     "feedback_url",
+    "fetch_g4f_provider_models",
     "filter_products",
     "find_ai_provider",
     "generate_completion",
+    "get_g4f_version",
     "has_masked_proxy_password",
     "is_g4f_available",
     "list_ai_providers",
+    "list_g4f_providers",
     "mask_proxy_url",
     "normalize_proxy_url",
     "normalize_tg_proxy",

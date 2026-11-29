@@ -36,21 +36,33 @@ from wb_parser._model import BaseModel, Field
 
 FREE_G4F_CANDIDATES: Tuple[str, ...] = (
     "Yqcloud",
-    "Airforce",
-    "LLM7",
+    "KiloCode",
+    "G4FSpace",
+    "Cloudflare",
     "GLM",
     "DeepInfra",
-    "Cloudflare",
-    "BraveSearch",
-    "G4FSpace",
-    "Cerebras",
-    "KiloCode",
+    "LLM7",
     "Pollinations",
+    "Airforce",
 )
+
+_NON_CHAT_G4F_PROVIDERS = {
+    "AgentTools",
+    "BlackForestLabs_Flux1Dev",
+    "BlackForestLabs_Flux1KontextDev",
+    "BraveSearch",
+    "CachedSearch",
+    "OmniRoute",
+    "OpenAIFM",
+    "PiFreeflow",
+    "PollinationsAudio",
+    "PollinationsImage",
+    "StabilityAI_SD35Large",
+}
 
 AI_PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
     "openai": {
-        "name": "OpenAI",
+        "name": "OpenAI (Official API)",
         "backend": "openai_compat",
         "tier": "paid",
         "base_url": "https://api.openai.com/v1",
@@ -58,11 +70,35 @@ AI_PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
         "env_var": "OPENAI_API_KEY",
         "needs_auth": True,
         "url": "https://platform.openai.com",
-        "models": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1", "o3-mini"],
+        "models": ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1", "gpt-4o", "o4-mini"],
         "notes": "Official OpenAI Chat Completions API",
     },
+    "anthropic": {
+        "name": "Anthropic Claude (Official API)",
+        "backend": "anthropic",
+        "tier": "paid",
+        "base_url": "https://api.anthropic.com/v1",
+        "default_model": "claude-sonnet-4-20250514",
+        "env_var": "ANTHROPIC_API_KEY",
+        "needs_auth": True,
+        "url": "https://console.anthropic.com",
+        "models": ["claude-sonnet-4-20250514", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"],
+        "notes": "Official Anthropic Claude Messages API (/v1/messages)",
+    },
+    "gemini": {
+        "name": "Google Gemini (Official API)",
+        "backend": "openai_compat",
+        "tier": "hybrid",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "default_model": "gemini-flash-latest",
+        "env_var": "GEMINI_API_KEY",
+        "needs_auth": True,
+        "url": "https://aistudio.google.com",
+        "models": ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro-latest", "gemini-3.8-flash"],
+        "notes": "Official Google AI Studio Gemini OpenAI-compatible API",
+    },
     "deepseek": {
-        "name": "DeepSeek",
+        "name": "DeepSeek (Official API)",
         "backend": "openai_compat",
         "tier": "paid",
         "base_url": "https://api.deepseek.com/v1",
@@ -71,25 +107,61 @@ AI_PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
         "needs_auth": True,
         "url": "https://platform.deepseek.com",
         "models": ["deepseek-chat", "deepseek-reasoner"],
-        "notes": "DeepSeek V3 / R1 API",
+        "notes": "Official DeepSeek V3 / R1 API",
+    },
+    "mistral": {
+        "name": "Mistral AI (Official API)",
+        "backend": "openai_compat",
+        "tier": "paid",
+        "base_url": "https://api.mistral.ai/v1",
+        "default_model": "mistral-small-latest",
+        "env_var": "MISTRAL_API_KEY",
+        "needs_auth": True,
+        "url": "https://console.mistral.ai",
+        "models": ["mistral-small-latest", "mistral-medium-latest", "mistral-large-latest"],
+        "notes": "Official Mistral AI Chat Completions API",
+    },
+    "xai": {
+        "name": "xAI Grok (Official API)",
+        "backend": "openai_compat",
+        "tier": "paid",
+        "base_url": "https://api.x.ai/v1",
+        "default_model": "grok-3-mini",
+        "env_var": "XAI_API_KEY",
+        "needs_auth": True,
+        "url": "https://console.x.ai",
+        "models": ["grok-3-mini", "grok-3"],
+        "notes": "Official xAI Grok API",
     },
     "openrouter": {
         "name": "OpenRouter (Free + Paid)",
         "backend": "openai_compat",
         "tier": "hybrid",
         "base_url": "https://openrouter.ai/api/v1",
-        "default_model": "deepseek/deepseek-chat-v3-0324:free",
+        "default_model": "google/gemma-4-31b-it:free",
         "env_var": "OPENROUTER_API_KEY",
         "needs_auth": True,
         "url": "https://openrouter.ai",
         "models": [
-            "deepseek/deepseek-chat-v3-0324:free",
-            "meta-llama/llama-3.3-70b-instruct:free",
-            "google/gemini-3.8-flash",
+            "google/gemma-4-31b-it:free",
+            "google/gemma-4-26b-a4b-it:free",
+            "nvidia/nemotron-3.5-lightning:free",
             "openai/gpt-4o-mini",
-            "anthropic/claude-3.5-sonnet",
+            "anthropic/claude-sonnet-4",
         ],
-        "notes": "Unified gateway hosting `:free` models and paid flagship models",
+        "notes": "Unified gateway hosting `:free` models and official flagship models",
+    },
+    "groq": {
+        "name": "Groq (Free Tier + Official)",
+        "backend": "openai_compat",
+        "tier": "hybrid",
+        "base_url": "https://api.groq.com/openai/v1",
+        "default_model": "openai/gpt-oss-20b",
+        "env_var": "GROQ_API_KEY",
+        "needs_auth": True,
+        "url": "https://console.groq.com",
+        "models": ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
+        "notes": "Official Groq LPU API with free developer quota",
     },
     "proxyapi": {
         "name": "ProxyAPI (RU OpenAI/Claude Gateway)",
@@ -103,29 +175,17 @@ AI_PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
         "models": ["gpt-4o-mini", "gpt-4o", "deepseek-chat"],
         "notes": "Russian-accessible OpenAI-compatible gateway",
     },
-    "groq": {
-        "name": "Groq (Free Tier + Paid)",
+    "custom": {
+        "name": "Custom Official API (OpenAI-Compat)",
         "backend": "openai_compat",
-        "tier": "hybrid",
-        "base_url": "https://api.groq.com/openai/v1",
-        "default_model": "openai/gpt-oss-20b",
-        "env_var": "GROQ_API_KEY",
+        "tier": "paid",
+        "base_url": "https://api.openai.com/v1",
+        "default_model": "gpt-4o-mini",
+        "env_var": "WB_AI_KEY",
         "needs_auth": True,
-        "url": "https://console.groq.com",
-        "models": ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
-        "notes": "Ultra-fast LPU inference with free developer quota",
-    },
-    "gemini": {
-        "name": "Google Gemini (OpenAI Compat)",
-        "backend": "openai_compat",
-        "tier": "hybrid",
-        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "default_model": "gemini-3.8-flash",
-        "env_var": "GEMINI_API_KEY",
-        "needs_auth": True,
-        "url": "https://aistudio.google.com",
-        "models": ["gemini-3.8-flash", "gemini-flash-latest", "gemini-pro-latest"],
-        "notes": "Google AI Studio free/paid tier via OpenAI-compatible endpoint",
+        "url": "",
+        "models": ["gpt-4o-mini", "deepseek-chat"],
+        "notes": "Any custom OpenAI-compatible endpoint (set base_url + api_key + model)",
     },
     "ollama": {
         "name": "Ollama (Local Free)",
@@ -156,11 +216,15 @@ AI_PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
 _PAID_KEY_ENV_ORDER: Tuple[Tuple[str, str], ...] = (
     ("custom", "WB_AI_KEY"),
     ("openai", "OPENAI_API_KEY"),
+    ("anthropic", "ANTHROPIC_API_KEY"),
     ("deepseek", "DEEPSEEK_API_KEY"),
+    ("gemini", "GEMINI_API_KEY"),
+    ("gemini", "GOOGLE_API_KEY"),
     ("openrouter", "OPENROUTER_API_KEY"),
     ("proxyapi", "PROXYAPI_API_KEY"),
     ("groq", "GROQ_API_KEY"),
-    ("gemini", "GEMINI_API_KEY"),
+    ("mistral", "MISTRAL_API_KEY"),
+    ("xai", "XAI_API_KEY"),
 )
 
 _PROVIDER_ALIASES: Dict[str, str] = {
@@ -172,9 +236,15 @@ _PROVIDER_ALIASES: Dict[str, str] = {
     "proxyapi": "proxyapi",
     "deepseek": "deepseek",
     "openai": "openai",
+    "anthropic": "anthropic",
+    "claude": "anthropic",
     "groq": "groq",
     "gemini": "gemini",
     "google": "gemini",
+    "mistral": "mistral",
+    "xai": "xai",
+    "grok": "xai",
+    "custom": "custom",
 }
 
 
@@ -242,6 +312,26 @@ def is_g4f_available() -> bool:
     return _load_g4f_modules() is not None
 
 
+def get_g4f_version() -> Optional[str]:
+    """Return installed `g4f` package version or `None` when not installed."""
+    if not is_g4f_available():
+        return None
+    try:
+        import g4f  # type: ignore[import-not-found]
+
+        ver = getattr(g4f, "__version__", None)
+        if isinstance(ver, str) and ver.strip():
+            return ver.strip()
+    except Exception:
+        pass
+    try:
+        from importlib.metadata import version as _pkg_version
+
+        return _pkg_version("g4f")
+    except Exception:
+        return "installed"
+
+
 def extract_static_models(provider_cls: Any) -> List[str]:
     """Extract static models + `default_model` from a `g4f` provider class without network calls."""
     models: List[Any] = []
@@ -269,17 +359,41 @@ def extract_static_models(provider_cls: Any) -> List[str]:
 def _diagnose_ai_error(err_type: str, err_msg: str) -> Optional[str]:
     """Return a concise actionable hint for common Free/Paid AI failures."""
     joined = f"{err_type} {err_msg}"
-    if "MissingAuth" in err_type or "401" in err_msg or "Missing Authorization" in err_msg or "API key" in err_msg:
+    lowered = joined.lower()
+    if (
+        "MissingAuth" in err_type
+        or "401" in err_msg
+        or "Missing Authorization" in err_msg
+        or "API key" in err_msg
+        or "invalid x-api-key" in lowered
+    ):
         return "Provider requires an API key/token (set key or switch to mode='free' / local Ollama)."
-    if "PaymentRequired" in err_type or "402" in err_msg or "insufficient_quota" in err_msg:
-        return "Provider quota/credits exhausted (402). Try free g4f mode or another provider."
+    if (
+        "PaymentRequired" in err_type
+        or "402" in err_msg
+        or "insufficient_quota" in lowered
+        or "cake credits" in lowered
+        or "bake proof-of-work" in lowered
+    ):
+        return "Provider quota/cake credits exhausted (402). Try another free g4f provider or an official API key."
     if "403" in err_msg or "ResponseStatusError" in err_type or "Cloudflare" in joined:
         return "Blocked by Cloudflare/WAF or regional restriction (403). Try another provider or proxy."
+    if "404" in err_msg or "model_not_found" in lowered or "does not exist" in lowered or "invalid model" in lowered:
+        return "Model not found or unavailable on this provider; verify model name."
+    if "429" in err_msg or "RateLimit" in err_type or "rate limit" in lowered:
+        return "Rate limit reached (429). Wait briefly or switch provider/model."
+    if "503" in err_msg or "unavailable" in lowered or "high demand" in lowered:
+        return "Provider temporarily overloaded (503). Retry shortly or switch provider/model."
     if "Timeout" in err_type:
         return "Provider timed out; increase timeout or use automatic free fallback."
     if "MissingRequirements" in err_type or "No module named 'g4f'" in err_msg:
         return 'Install optional extra dependencies: uv add "wb-sdk-pro[ai]"'
-    if "ConnectionError" in err_type or "ConnectError" in err_type:
+    if (
+        "ConnectionError" in err_type
+        or "ConnectError" in err_type
+        or "10061" in err_msg
+        or "connection refused" in lowered
+    ):
         return "Could not connect to endpoint (check base_url or start local Ollama server)."
     return None
 
@@ -327,8 +441,13 @@ def _is_non_text_or_nag_response(content: str) -> bool:
     lowered = content.strip().lower()
     return (
         lowered.startswith("<audio ")
+        or lowered.startswith("<video ")
         or "https://image.pollinations.ai/" in lowered
         or "sign up and repeat your request" in lowered
+        or "bake proof-of-work cakes" in lowered
+        or "no cake credits" in lowered
+        or "please log in" in lowered
+        or "create an account" in lowered
     )
 
 
@@ -353,6 +472,8 @@ def _env_key_for_preset(preset_key: Optional[str]) -> str:
             return ""
         if env_name and os.environ.get(env_name):
             return os.environ[env_name].strip()
+        if preset_key == "gemini" and os.environ.get("GOOGLE_API_KEY"):
+            return os.environ["GOOGLE_API_KEY"].strip()
     return (os.environ.get("WB_AI_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
 
 
@@ -492,7 +613,10 @@ def list_ai_providers(
                 continue
 
             env_name = str(cfg.get("env_var") or "")
-            is_configured = (not needs_auth) or bool(env_name and os.environ.get(env_name))
+            has_key = bool(env_name and os.environ.get(env_name)) or (
+                slug == "gemini" and bool(os.environ.get("GOOGLE_API_KEY"))
+            )
+            is_configured = (not needs_auth) or has_key
             base_url = str(cfg["base_url"])
             if not needs_auth and env_name and os.environ.get(env_name):
                 base_url = os.environ[env_name].strip() or base_url
@@ -505,7 +629,7 @@ def list_ai_providers(
                 AIProviderInfo(
                     id=slug,
                     name=str(cfg["name"]),
-                    backend="openai_compat",
+                    backend=str(cfg.get("backend") or "openai_compat"),
                     tier=p_tier,
                     working=True,
                     needs_auth=needs_auth,
@@ -564,6 +688,51 @@ def find_ai_provider(
     return None
 
 
+def _extract_http_error_detail(resp: Any) -> str:
+    try:
+        err_json = resp.json()
+        if isinstance(err_json, list) and err_json:
+            err_json = err_json[0]
+        if isinstance(err_json, dict):
+            err_obj = err_json.get("error")
+            if isinstance(err_obj, dict) and err_obj.get("message"):
+                return str(err_obj["message"]).strip()
+            if err_json.get("message"):
+                return str(err_json["message"]).strip()
+            if err_json.get("detail"):
+                return str(err_json["detail"]).strip()
+    except Exception:
+        pass
+    return str(getattr(resp, "text", "") or "")[:240].strip()
+
+
+def _post_json_http(
+    endpoint: str,
+    *,
+    headers: Dict[str, str],
+    payload: Dict[str, Any],
+    timeout: float,
+) -> Dict[str, Any]:
+    if httpx is not None:
+        with httpx.Client(timeout=timeout) as http:
+            resp = http.post(endpoint, headers=headers, json=payload)
+            status = getattr(resp, "status_code", 200)
+            if isinstance(status, int) and status >= 400:
+                detail = _extract_http_error_detail(resp)
+                raise RuntimeError(f"HTTP {status}: {detail or 'API error'}")
+            resp.raise_for_status()
+            return resp.json()
+    if std_requests is not None:
+        resp = std_requests.post(endpoint, headers=headers, json=payload, timeout=timeout)
+        status = getattr(resp, "status_code", 200)
+        if isinstance(status, int) and status >= 400:
+            detail = _extract_http_error_detail(resp)
+            raise RuntimeError(f"HTTP {status}: {detail or 'API error'}")
+        resp.raise_for_status()
+        return resp.json()
+    raise RuntimeError("Install `httpx` or `requests` to call OpenAI-compatible endpoints")  # pragma: no cover
+
+
 def _post_openai_chat(
     prompt: str,
     *,
@@ -587,23 +756,52 @@ def _post_openai_chat(
         "messages": [{"role": "user", "content": prompt}],
         "temperature": temperature,
     }
-
-    if httpx is not None:
-        with httpx.Client(timeout=timeout) as http:
-            resp = http.post(endpoint, headers=headers, json=payload)
-            resp.raise_for_status()
-            body = resp.json()
-    elif std_requests is not None:
-        resp = std_requests.post(endpoint, headers=headers, json=payload, timeout=timeout)
-        resp.raise_for_status()
-        body = resp.json()
-    else:  # pragma: no cover
-        raise RuntimeError("Install `httpx` or `requests` to call OpenAI-compatible endpoints")
-
+    body = _post_json_http(endpoint, headers=headers, payload=payload, timeout=timeout)
     choices = body.get("choices") or []
     if not choices:
         return str(body)
     return str((choices[0].get("message") or {}).get("content") or "").strip()
+
+
+def _post_anthropic_chat(
+    prompt: str,
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    temperature: float = 0.2,
+    timeout: float = 25.0,
+) -> str:
+    """Execute an official Anthropic Claude `/v1/messages` HTTP call."""
+    endpoint = base_url.rstrip("/")
+    if not endpoint.endswith("/messages"):
+        endpoint += "/messages"
+
+    headers = {
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": model,
+        "max_tokens": 2048,
+        "temperature": temperature,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    body = _post_json_http(endpoint, headers=headers, payload=payload, timeout=timeout)
+    blocks = body.get("content") or []
+    if isinstance(blocks, list):
+        parts = [
+            str(b.get("text") or "")
+            for b in blocks
+            if isinstance(b, dict) and (b.get("type") == "text" or "text" in b)
+        ]
+        joined = "".join(parts).strip()
+        if joined:
+            return joined
+    if isinstance(blocks, str) and blocks.strip():
+        return blocks.strip()
+    return str(body)
 
 
 def _resolve_g4f_class(provider_name: str) -> Tuple[Any, Any]:
@@ -629,15 +827,26 @@ def _call_g4f_provider(
     prompt: str,
     *,
     model: str = "",
+    api_key: Optional[str] = None,
     timeout: float = 15.0,
 ) -> Tuple[str, str, str]:
     """Call a single `g4f` provider with hard daemon-thread timeout; returns `(content, provider, model)`."""
     provider_cls, G4FClient = _resolve_g4f_class(provider_name)
     resolved_name = getattr(provider_cls, "__name__", str(provider_name))
-    target_model = model or str(getattr(provider_cls, "default_model", "") or "")
+    static_models = extract_static_models(provider_cls)
+    target_model = (model or "").strip() or str(getattr(provider_cls, "default_model", "") or "")
+    if not target_model and static_models:
+        target_model = static_models[0]
+    g4f_key = (api_key or os.environ.get("G4F_API_KEY") or "").strip()
 
     def _run() -> str:
-        client = G4FClient(provider=provider_cls)
+        if g4f_key:
+            try:
+                client = G4FClient(provider=provider_cls, api_key=g4f_key)
+            except TypeError:
+                client = G4FClient(provider=provider_cls)
+        else:
+            client = G4FClient(provider=provider_cls)
         resp = client.chat.completions.create(
             model=target_model,
             messages=[{"role": "user", "content": prompt}],
@@ -645,7 +854,7 @@ def _call_g4f_provider(
         )
         if hasattr(resp, "choices") and resp.choices:
             return str(resp.choices[0].message.content or "").strip()
-        return str(resp).strip()
+        return str(resp or "").strip()
 
     content = _run_with_daemon_timeout(_run, timeout=timeout, timeout_label=resolved_name)
     if not content:
@@ -656,8 +865,12 @@ def _call_g4f_provider(
 
 
 def _g4f_fallback_order() -> List[str]:
-    """Return ordered list of working key-free `g4f` providers prioritizing proven candidates."""
-    free_working = list_g4f_providers(only_working=True, only_free=True)
+    """Return ordered list of working key-free `g4f` providers prioritizing proven chat candidates."""
+    free_working = [
+        p
+        for p in list_g4f_providers(only_working=True, only_free=True)
+        if p.id not in _NON_CHAT_G4F_PROVIDERS
+    ]
     by_lower = {p.id.lower(): p.id for p in free_working}
 
     ordered: List[str] = []
@@ -670,6 +883,14 @@ def _g4f_fallback_order() -> List[str]:
     return ordered
 
 
+def _detect_backend_for(slug: str, base_url: str) -> str:
+    lower_url = base_url.lower()
+    if slug == "anthropic" or "anthropic.com" in lower_url:
+        return "anthropic"
+    preset = AI_PROVIDER_PRESETS.get(slug) or {}
+    return str(preset.get("backend") or "openai_compat")
+
+
 def _resolve_openai_params(
     *,
     provider: Optional[str] = None,
@@ -679,7 +900,7 @@ def _resolve_openai_params(
 ) -> Tuple[str, str, str, str, str]:
     """
     Resolve `(preset_slug, resolved_tier, resolved_base_url, resolved_key, resolved_model)`
-    for OpenAI-compatible (Paid / Hybrid / Local) backends.
+    for Official & Local (`OpenAI`/`Anthropic`/`Gemini`/`DeepSeek`/custom/`Ollama`) backends.
     """
     preset_slug = _resolve_preset_key(provider)
     key = (api_key or "").strip()
@@ -691,7 +912,9 @@ def _resolve_openai_params(
 
     if not preset_slug and base_url:
         lower_url = base_url.lower()
-        if "deepseek.com" in lower_url:
+        if "anthropic.com" in lower_url:
+            preset_slug = "anthropic"
+        elif "deepseek.com" in lower_url:
             preset_slug = "deepseek"
         elif "openrouter.ai" in lower_url:
             preset_slug = "openrouter"
@@ -699,6 +922,10 @@ def _resolve_openai_params(
             preset_slug = "proxyapi"
         elif "groq.com" in lower_url:
             preset_slug = "groq"
+        elif "mistral.ai" in lower_url:
+            preset_slug = "mistral"
+        elif "api.x.ai" in lower_url:
+            preset_slug = "xai"
         elif "generativelanguage.googleapis.com" in lower_url:
             preset_slug = "gemini"
         elif _is_local_url(lower_url):
@@ -764,20 +991,22 @@ def generate_completion(
             base_url=eff_url,
             model=eff_model or None,
         )
+        backend = _detect_backend_for(slug, url)
         if not key and tier != "local":
             env_hint = AI_PROVIDER_PRESETS.get(slug, {}).get("env_var", "OPENAI_API_KEY")
             return AIChatResult(
                 ok=False,
                 provider=slug,
                 model=mdl,
-                backend="openai_compat",
+                backend=backend,
                 tier=tier,
                 error=f"Missing API key for {slug} (pass api_key or set {env_hint})",
                 attempts=[f"{slug}:{mdl}"],
             )
         t0 = time.perf_counter()
         try:
-            content = _post_openai_chat(
+            poster = _post_anthropic_chat if backend == "anthropic" else _post_openai_chat
+            content = poster(
                 prompt,
                 base_url=url,
                 api_key=key or "ollama",
@@ -790,7 +1019,7 @@ def generate_completion(
                 content=content,
                 provider=slug,
                 model=mdl,
-                backend="openai_compat",
+                backend=backend,
                 tier="local" if tier == "local" else ("free" if mdl.endswith(":free") else "paid"),
                 latency_seconds=round(time.perf_counter() - t0, 2),
                 attempts=[f"{slug}:{mdl}"],
@@ -801,7 +1030,7 @@ def generate_completion(
                 ok=False,
                 provider=slug,
                 model=mdl,
-                backend="openai_compat",
+                backend=backend,
                 tier=tier,
                 latency_seconds=round(time.perf_counter() - t0, 2),
                 error=f"{type(exc).__name__}: {exc}",
@@ -840,7 +1069,7 @@ def generate_completion(
             t0 = time.perf_counter()
             try:
                 content, used_p, used_m = _call_g4f_provider(
-                    p_name, prompt, model=eff_model, timeout=per_timeout
+                    p_name, prompt, model=eff_model, api_key=eff_key, timeout=per_timeout
                 )
                 attempts.append(f"g4f:{used_p}/{used_m}")
                 return AIChatResult(
@@ -859,7 +1088,7 @@ def generate_completion(
 
         return AIChatResult(
             ok=False,
-            provider=targets[0],
+            provider=_strip_g4f_prefix(targets[0])[0],
             model=eff_model,
             backend="g4f",
             tier="free",
@@ -889,7 +1118,7 @@ def generate_completion(
         return _run_openai_compat()
     if explicit_g4f or g4f_auto_requested:
         return _run_g4f()
-    if eff_key or (eff_url and _is_local_url(eff_url)) or _detect_any_paid_env():
+    if eff_key or eff_url or _detect_any_paid_env():
         return _run_openai_compat()
     return _run_g4f()
 
@@ -903,11 +1132,17 @@ def test_ai_provider(
     base_url: Optional[str] = None,
     prompt: str = "Ответь одним словом: Работает",
     timeout: float = 12.0,
+    g4f_fallback_limit: Optional[int] = None,
 ) -> AIProviderResult:
     """
-    Run a single health check / test prompt on a free (`g4f` / `ollama`) or paid
-    (`openai`, `deepseek`, `openrouter`, `proxyapi`, `groq`, custom) AI provider.
+    Run a single health check / test prompt on a free (`g4f` / `ollama`) or official
+    (`openai`, `anthropic`, `gemini`, `deepseek`, `mistral`, `xai`, `openrouter`, `proxyapi`, `groq`, custom) AI provider.
     """
+    eff_limit = g4f_fallback_limit
+    if eff_limit is None:
+        prov_norm = (provider or "").strip().lower()
+        eff_limit = 6 if prov_norm in ("", "auto", "default", "g4f", "auto-free", "free", "auto free pool") else 1
+
     res = generate_completion(
         prompt,
         mode=mode,
@@ -916,7 +1151,7 @@ def test_ai_provider(
         api_key=api_key,
         base_url=base_url,
         timeout=timeout,
-        g4f_fallback_limit=1,
+        g4f_fallback_limit=eff_limit,
     )
     if res.ok:
         return AIProviderResult(
@@ -947,25 +1182,46 @@ def test_ai_provider(
     )
 
 
-def quick_scan_ai_providers(timeout: float = 6.0) -> List[AIProviderResult]:
+def quick_scan_ai_providers(
+    timeout: float = 12.0,
+    *,
+    include_extra_working: bool = True,
+) -> List[AIProviderResult]:
     """
-    Scan popular free `g4f` providers + configured local/paid OpenAI-compatible presets concurrently
+    Scan popular free `g4f` chat providers + configured local/official presets concurrently
     using daemon threads (matches `testg4f --quick-scan` without exit hangs).
     """
     tasks: List[Tuple[str, str, Optional[str]]] = []
+    seen_ids: set = set()
     if is_g4f_available():
-        existing = {p.id.lower(): p for p in list_g4f_providers()}
+        all_g4f = list_g4f_providers()
+        existing = {p.id.lower(): p for p in all_g4f}
         for candidate in FREE_G4F_CANDIDATES:
             info = existing.get(candidate.lower())
-            if info:
+            if info and info.id not in _NON_CHAT_G4F_PROVIDERS:
                 tasks.append((f"g4f:{info.id}", "free", info.default_model or None))
+                seen_ids.add(info.id.lower())
+        if include_extra_working:
+            extra_added = 0
+            for info in all_g4f:
+                if (
+                    info.working
+                    and not info.needs_auth
+                    and info.id not in _NON_CHAT_G4F_PROVIDERS
+                    and info.id.lower() not in seen_ids
+                ):
+                    tasks.append((f"g4f:{info.id}", "free", info.default_model or None))
+                    seen_ids.add(info.id.lower())
+                    extra_added += 1
+                    if extra_added >= 4:
+                        break
 
     for p in list_ai_providers(include_g4f=False):
         if p.configured and p.tier in ("paid", "hybrid"):
             tasks.append((p.id, "paid", p.default_model))
 
     results: List[Optional[AIProviderResult]] = [None] * len(tasks)
-    sem = threading.Semaphore(6)
+    sem = threading.Semaphore(12)
 
     def _probe(idx: int, prov: str, mode_name: str, mdl: Optional[str]) -> None:
         with sem:
@@ -983,10 +1239,13 @@ def quick_scan_ai_providers(timeout: float = 6.0) -> List[AIProviderResult]:
         t.start()
         threads.append(t)
 
+    deadline = time.monotonic() + timeout + 3.0
     for t in threads:
-        t.join(timeout=timeout + 2.0)
+        t.join(timeout=max(0.05, deadline - time.monotonic()))
 
-    return [r for r in results if r is not None]
+    clean_results = [r for r in results if r is not None]
+    clean_results.sort(key=lambda r: (not r.success, r.latency_seconds))
+    return clean_results
 
 
 def parse_json_payload(raw_content: str) -> Dict[str, Any]:

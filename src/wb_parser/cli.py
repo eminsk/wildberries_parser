@@ -95,11 +95,12 @@ def _add_network_args(subparser: argparse.ArgumentParser, *, db_default: Optiona
 
 
 def _handle_ai_command(args: argparse.Namespace) -> int:
-    """Handle `wb-parser ai` (Free g4f/Ollama + Paid OpenAI/DeepSeek/OpenRouter/ProxyAPI/Groq)."""
+    """Handle `wb-parser ai` (Free g4f/Ollama + Official OpenAI/Anthropic/Gemini/DeepSeek/Mistral/xAI/Custom)."""
     from wb_parser.ai import (
         fetch_g4f_provider_models,
         find_ai_provider,
         generate_completion,
+        get_g4f_version,
         is_g4f_available,
         list_ai_providers,
         quick_scan_ai_providers,
@@ -107,13 +108,18 @@ def _handle_ai_command(args: argparse.Namespace) -> int:
     )
 
     if args.quick_scan:
-        results = quick_scan_ai_providers(timeout=min(args.timeout, 8.0))
+        results = quick_scan_ai_providers(timeout=float(args.timeout))
         if args.json:
             print(json.dumps([r.model_dump() for r in results], ensure_ascii=False, indent=2))
             return 0
+        ver = get_g4f_version()
         if not results:
-            print('No live g4f or configured paid providers detected. Install free AI: uv add "wb-sdk-pro[ai]"')
+            print(
+                f'No live g4f (version={ver or "not installed"}) or configured official providers detected. '
+                'Install/upgrade free AI: uv add "wb-sdk-pro[ai]"'
+            )
             return 0
+        print(f"Quick Scan Results (g4f={ver or 'none'}):")
         for r in results:
             tag = "LIVE" if r.success else "DEAD"
             detail = r.response_text[:60] if r.success else f"{r.error_type}: {r.error_message}"[:70]
@@ -144,21 +150,23 @@ def _handle_ai_command(args: argparse.Namespace) -> int:
     elif args.paid and tier_filter == "all":
         tier_filter = "paid"
 
-    if args.list or (not args.provider):
+    if args.list or (not args.provider and not args.test):
         items = list_ai_providers(
             tier=tier_filter,
             only_working=args.working,
             only_free=args.free,
             search_query=args.search,
         )
+        ver = get_g4f_version()
         if args.json:
             print(json.dumps({
                 "g4f_installed": is_g4f_available(),
+                "g4f_version": ver,
                 "count": len(items),
                 "providers": [p.model_dump() for p in items],
             }, ensure_ascii=False, indent=2))
             return 0
-        print(f"AI Providers ({len(items)}) | g4f installed: {is_g4f_available()}")
+        print(f"AI Providers ({len(items)}) | g4f installed: {is_g4f_available()} (v{ver or '-'})")
         for p in items:
             auth_flag = "KEY" if p.needs_auth else "FREE"
             cfg_flag = "ready" if p.configured else "needs-key"
@@ -169,6 +177,28 @@ def _handle_ai_command(args: argparse.Namespace) -> int:
         if not is_g4f_available():
             print('Tip: install free key-less AI providers via: uv add "wb-sdk-pro[ai]"')
         return 0
+
+    pool_keywords = {"", "auto", "default", "g4f", "auto-free", "free", "auto free pool"}
+    prov_raw = (args.provider or "").strip()
+    if args.test and (prov_raw.lower() in pool_keywords or args.url):
+        res = test_ai_provider(
+            prov_raw or None,
+            mode=args.mode,
+            model=args.model,
+            api_key=args.key,
+            base_url=args.url,
+            prompt=args.prompt,
+            timeout=args.timeout,
+        )
+        if args.json:
+            print(res.model_dump_json(indent=2))
+        elif res.success:
+            print(f"[OK] {res.provider} ({res.model}) in {res.latency_seconds}s -> {res.response_text}")
+        else:
+            print(f"[FAIL] {res.provider}: {res.error_type}: {res.error_message}")
+            if res.hint:
+                print(f"Hint: {res.hint}")
+        return 0 if res.success else 1
 
     info = find_ai_provider(args.provider)
     if not info:

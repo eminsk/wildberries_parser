@@ -1,3 +1,15 @@
+python-wb-sdk-pro (2.6.2-1) unstable; urgency=medium
+
+  * Release v2.6.2: Upgrade g4f to >=9.0.3 with live model scanning & non-chat
+    filtering, add test_ai_provider("g4f") pool fallback probing, add official
+    Anthropic Claude Messages API (/v1/messages), Mistral AI, xAI Grok, Google
+    Gemini (gemini-flash-latest / gemini-3.8-flash), Groq (openai/gpt-oss-20b),
+    OpenRouter (:free) & custom official endpoints, add GUI "🔍 Скан g4f" live
+    scanner + official API presets + custom base_url persistence, and forward
+    api_key/base_url cleanly in MCP wb_ai_providers and CLI ai.
+
+ -- eminsk <M_N_Nik@yahoo.com>  Sun, 29 Nov 2026 20:10:00 +0000
+
 python-wb-sdk-pro (2.6.1-1) unstable; urgency=medium
 
   * Release v2.6.1: Fix _model.BaseModel per-module type-hint resolution for
