@@ -1519,10 +1519,17 @@ class WBGUIApp:
                 parts.append(f"- {rev.cons}")
             if rev.text:
                 parts.append(rev.text)
+            if rev.answer_text:
+                parts.append(f"Ответ продавца: {rev.answer_text}")
+            meta = f"[{rev.rating}★]" + (f" {rev.author}" if rev.author else "")
+            if rev.photos:
+                meta += f" 📷{len(rev.photos)}"
+            if rev.has_answer:
+                meta += " 💬Ответ"
             body = " | ".join(parts)
             ctk.CTkLabel(
                 box,
-                text=f"[{rev.rating}★] {body[:280]}",
+                text=f"{meta}: {body[:320]}",
                 anchor="w",
                 justify="left",
                 wraplength=980,
@@ -1741,24 +1748,33 @@ class WBGUIApp:
             return
         path = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")])
         if path:
-            to_excel(self.discovered_items, path)
-            self._log(f"Экспортировано в Excel: {path}")
+            try:
+                to_excel(self.discovered_items, path)
+                self._log(f"Экспортировано в Excel: {path}")
+            except Exception as exc:
+                self._log(f"[Ошибка экспорта Excel] {exc}")
 
     def _export_csv(self) -> None:
         if not self.discovered_items:
             return
         path = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV", "*.csv")])
         if path:
-            to_csv(self.discovered_items, path)
-            self._log(f"Экспортировано в CSV: {path}")
+            try:
+                to_csv(self.discovered_items, path)
+                self._log(f"Экспортировано в CSV: {path}")
+            except Exception as exc:
+                self._log(f"[Ошибка экспорта CSV] {exc}")
 
     def _export_json(self) -> None:
         if not self.discovered_items:
             return
         path = filedialog.asksaveasfilename(defaultextension=".json", filetypes=[("JSON", "*.json")])
         if path:
-            to_json(self.discovered_items, path)
-            self._log(f"Экспортировано в JSON: {path}")
+            try:
+                to_json(self.discovered_items, path)
+                self._log(f"Экспортировано в JSON: {path}")
+            except Exception as exc:
+                self._log(f"[Ошибка экспорта JSON] {exc}")
 
     def _show_donate_dialog(self) -> None:
         win = ctk.CTkToplevel(self.root)

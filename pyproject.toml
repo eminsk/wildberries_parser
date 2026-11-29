@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "wb-sdk-pro"
-version = "2.6.0"
+version = "2.6.1"
 description = "Универсальный парсер Wildberries и Python SDK (Sync/Async): интерактивный Telegram-бот (WBTelegramBot), 13 команд CLI, 9 инструментов MCP, бесплатный/платный AI (g4f, Ollama, OpenAI, DeepSeek, OpenRouter) и 7-вкладочный Desktop GUI (Windows .exe) — CDN-карточки, feedbacks1/2, WB Кошелёк, позиции, отзывы и Excel"
 readme = "README.md"
 authors = [

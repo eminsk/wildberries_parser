@@ -198,12 +198,23 @@ def _coerce_value(value: Any, annotation: Any) -> Any:
             return int(value)
         if isinstance(value, int):
             return value
+        if isinstance(value, str):
+            cleaned = value.replace("\u2009", "").replace("\xa0", "").replace(" ", "").replace(",", ".").strip()
+            if not cleaned:
+                return 0
+            try:
+                return int(cleaned)
+            except ValueError:
+                return int(float(cleaned))
         try:
             return int(value)
         except (TypeError, ValueError):
             return int(float(value))
 
     if annotation is float:
+        if isinstance(value, str):
+            cleaned = value.replace("\u2009", "").replace("\xa0", "").replace(" ", "").replace(",", ".").strip()
+            return float(cleaned) if cleaned else 0.0
         return float(value)
 
     if annotation is str:
@@ -228,9 +239,18 @@ def _compile_model_spec(cls: Type["BaseModel"]) -> _ModelSpec:
         mod = sys.modules.get(base.__module__)
         base_globals = getattr(mod, "__dict__", {}) if mod is not None else {}
         try:
-            resolved_hints = get_type_hints(base, globalns=base_globals)
+            resolved_hints = get_type_hints(base)
         except Exception:
             resolved_hints = {}
+            eval_ns = {**globals(), **base_globals}
+            for fname, f_ann in raw_ann.items():
+                if isinstance(f_ann, str):
+                    try:
+                        resolved_hints[fname] = eval(f_ann, eval_ns)
+                    except Exception:
+                        pass
+                else:
+                    resolved_hints[fname] = f_ann
 
         for fname in raw_ann:
             if fname == "model_config":
@@ -316,22 +336,26 @@ class BaseModel:
                     val = payload[field.name]
                 elif field.alias and field.alias in payload:
                     val = payload[field.alias]
-                elif field.default_factory is not None:
-                    val = field.default_factory()
-                elif field.default is not _UNSET:
-                    val = _copy_default(field.default)
                 else:
-                    raise ValueError(f"Missing required field {field.name!r} for {cls.__name__}")
+                    val = _UNSET
             else:
                 if field.alias and field.alias in payload:
                     val = payload[field.alias]
                 elif field.name in payload:
                     val = payload[field.name]
-                elif field.default_factory is not None:
+                else:
+                    val = _UNSET
+
+            origin = get_origin(field.annotation)
+            allows_none = field.annotation is Any or (
+                origin is Union and _NONE_TYPE in get_args(field.annotation)
+            )
+            if val is _UNSET or (val is None and not allows_none and (field.default is not _UNSET or field.default_factory is not None)):
+                if field.default_factory is not None:
                     val = field.default_factory()
                 elif field.default is not _UNSET:
                     val = _copy_default(field.default)
-                else:
+                elif val is _UNSET:
                     raise ValueError(f"Missing required field {field.name!r} for {cls.__name__}")
 
             setattr(self, field.name, _coerce_value(val, field.annotation))

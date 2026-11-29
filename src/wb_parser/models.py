@@ -128,8 +128,10 @@ class WBProduct(BaseModel):
             data["supplier_id"] = int(data["supplierId"])
 
         # Subject & vendor_code
-        if not data.get("subject") and data.get("subj_name"):
-            data["subject"] = str(data["subj_name"])
+        if not data.get("subject"):
+            subj = data.get("subj_name") or data.get("subj_root_name")
+            if subj:
+                data["subject"] = str(subj)
         if not data.get("subject_id"):
             inner_data = data.get("data")
             if isinstance(inner_data, dict) and inner_data.get("subject_id"):
@@ -137,12 +139,19 @@ class WBProduct(BaseModel):
             elif data.get("subjectId"):
                 data["subject_id"] = int(data["subjectId"])
 
+        # Stock volume fallback from v4 catalog `totalQuantity`
+        if not data.get("volume") and data.get("totalQuantity") is not None:
+            try:
+                data["volume"] = int(data["totalQuantity"] or 0)
+            except (TypeError, ValueError):
+                pass
+
         # Media photo count
         media = data.get("media")
         if isinstance(media, dict) and media.get("photo_count") is not None and not data.get("pics"):
-            data["pics"] = int(media["photo_count"])
+            data["pics"] = int(media["photo_count"] or 0)
 
-        # Extract prices: prefer modern `sizes[].price`, then `salePriceU` / `priceU`
+        # Extract prices & sizes: prefer modern `sizes[].price`, fallback `sizes_table.values[].tech_size`
         price_val = data.get("price")
         basic_val = data.get("basic_price")
         sizes_raw = data.get("sizes")
@@ -152,20 +161,31 @@ class WBProduct(BaseModel):
             first_price = None
             for sz in sizes_raw:
                 if isinstance(sz, dict):
-                    label = str(sz.get("name") or sz.get("origName") or "").strip()
-                    if label:
+                    label = str(sz.get("name") or sz.get("origName") or sz.get("tech_size") or "").strip()
+                    if label and label not in extracted_sizes:
                         extracted_sizes.append(label)
                     if first_price is None and isinstance(sz.get("price"), dict):
                         first_price = sz["price"]
-                elif isinstance(sz, str):
-                    extracted_sizes.append(sz)
-            data["sizes"] = extracted_sizes
+                elif isinstance(sz, str) and sz.strip():
+                    extracted_sizes.append(sz.strip())
+            if extracted_sizes:
+                data["sizes"] = extracted_sizes
             if isinstance(first_price, dict):
                 if price_val is None:
                     raw_prod = first_price.get("product") or first_price.get("total")
                     price_val = _extract_kopecks(raw_prod)
                 if basic_val is None:
                     basic_val = _extract_kopecks(first_price.get("basic"))
+        if not extracted_sizes and isinstance(data.get("sizes_table"), dict):
+            table_vals = data["sizes_table"].get("values")
+            if isinstance(table_vals, list):
+                for entry in table_vals:
+                    if isinstance(entry, dict):
+                        ts = str(entry.get("tech_size") or "").strip()
+                        if ts and ts not in extracted_sizes:
+                            extracted_sizes.append(ts)
+                if extracted_sizes:
+                    data["sizes"] = extracted_sizes
 
         if price_val is None and data.get("salePriceU") is not None:
             price_val = _extract_kopecks(data.get("salePriceU"))
@@ -183,29 +203,61 @@ class WBProduct(BaseModel):
         if not data.get("discount") and not data.get("sale") and orig_price > cur_price > 0:
             data["discount"] = round((1.0 - (cur_price / orig_price)) * 100)
 
-        # Rating normalization
-        r_rating = data.get("reviewRating") or data.get("review_rating") or 0
-        rating = data.get("rating") or r_rating or 0
-        data["review_rating"] = float(r_rating)
-        data["rating"] = float(rating)
+        # Rating normalization (safe against None / comma decimals / strings)
+        def _safe_float_val(raw_num: Any) -> float:
+            if raw_num is None or raw_num == "":
+                return 0.0
+            try:
+                return float(str(raw_num).replace(",", ".").strip())
+            except (TypeError, ValueError):
+                return 0.0
 
-        # Specs from card.json `options`
-        if not data.get("specs") and isinstance(data.get("options"), list):
+        r_rating = _safe_float_val(data.get("reviewRating") or data.get("review_rating"))
+        rating = _safe_float_val(data.get("rating")) or r_rating
+        data["review_rating"] = r_rating
+        data["rating"] = rating
+
+        # Specs from card.json `options`, `grouped_options`, and `compositions`
+        if not data.get("specs"):
             specs: Dict[str, str] = {}
-            for opt in data["options"]:
-                if isinstance(opt, dict) and opt.get("name") and opt.get("value") is not None:
-                    specs[str(opt["name"])] = str(opt["value"])
-            data["specs"] = specs
+            if isinstance(data.get("options"), list):
+                for opt in data["options"]:
+                    if isinstance(opt, dict) and opt.get("name") and opt.get("value") is not None:
+                        specs[str(opt["name"])] = str(opt["value"])
+            if isinstance(data.get("grouped_options"), list):
+                for grp in data["grouped_options"]:
+                    if isinstance(grp, dict) and isinstance(grp.get("options"), list):
+                        for opt in grp["options"]:
+                            if isinstance(opt, dict) and opt.get("name") and opt.get("value") is not None:
+                                specs.setdefault(str(opt["name"]), str(opt["value"]))
+            if "Состав" not in specs and isinstance(data.get("compositions"), list) and data["compositions"]:
+                comp_parts: List[str] = []
+                for comp in data["compositions"]:
+                    if isinstance(comp, dict) and comp.get("name"):
+                        val = comp.get("value")
+                        comp_parts.append(f"{comp['name']} {val}%" if val not in (None, "") else str(comp["name"]))
+                    elif isinstance(comp, str) and comp.strip():
+                        comp_parts.append(comp.strip())
+                if comp_parts:
+                    specs["Состав"] = ", ".join(comp_parts)
+            if specs:
+                data["specs"] = specs
 
-        # Color IDs
-        if not data.get("color_ids") and isinstance(data.get("colors"), list):
+        # Color IDs (`colors` int list or `full_colors` dicts)
+        if not data.get("color_ids"):
             c_ids: List[int] = []
-            for c in data["colors"]:
-                if isinstance(c, int):
-                    c_ids.append(c)
-                elif isinstance(c, dict) and c.get("id"):
-                    c_ids.append(int(c["id"]))
-            data["color_ids"] = c_ids
+            if isinstance(data.get("colors"), list):
+                for c in data["colors"]:
+                    if isinstance(c, int):
+                        c_ids.append(c)
+                    elif isinstance(c, dict) and c.get("id"):
+                        c_ids.append(int(c["id"]))
+            if not c_ids and isinstance(data.get("full_colors"), list):
+                for fc in data["full_colors"]:
+                    if isinstance(fc, dict) and fc.get("nm_id"):
+                        c_ids.append(int(fc["nm_id"]))
+            if c_ids:
+                data["color_ids"] = c_ids
 
         # Product page URL
         if not data.get("url") and nm_id:

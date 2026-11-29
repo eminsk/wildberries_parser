@@ -15,7 +15,7 @@ import sys
 from typing import Any, Dict, List, Optional, Sequence, Union
 
 from wb_parser.client import WBClient, filter_products
-from wb_parser.export import to_excel
+from wb_parser.export import reviews_to_excel, to_excel
 from wb_parser.shards import calculate_feedback_shard, extract_nm_id
 from wb_parser.tracker import WBPriceTracker
 
@@ -147,6 +147,7 @@ MCP_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "ai_model": {"type": "string", "description": "Optional AI model name"},
                 "ai_base_url": {"type": "string", "description": "Optional OpenAI-compatible base URL"},
                 "ai_key": {"type": "string", "description": "Optional OpenAI-compatible API key for paid LLM summarization"},
+                "excel_path": {"type": "string", "description": "Optional .xlsx output path for full reviews & AI Summary"},
             },
             "required": ["target"],
         },
@@ -370,6 +371,8 @@ class WBMCPServer:
                 ai_model=args.get("ai_model"),
                 ai_base_url=args.get("ai_base_url"),
             )
+            if args.get("excel_path"):
+                reviews_to_excel(summary, args["excel_path"])
             data = summary.model_dump()
             # Keep compact payload for LLM contexts
             data["reviews"] = data["reviews"][:15]

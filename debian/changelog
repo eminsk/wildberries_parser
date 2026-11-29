@@ -1,3 +1,14 @@
+python-wb-sdk-pro (2.6.1-1) unstable; urgency=medium
+
+  * Release v2.6.1: Fix _model.BaseModel per-module type-hint resolution for
+    null JSON fields, extract CDN sizes_table/grouped_options/compositions and
+    feedbacks1/2 author/reply/photos/votes/bables, sanitize Excel XML control
+    chars & 32k cell limits, export all 26 product columns & 20 review columns,
+    fix `wb-parser reviews -o report.xlsx` CLI binary Excel output, and add
+    MCP excel_path + AsyncWBClient.analyze_reviews parity.
+
+ -- eminsk <M_N_Nik@yahoo.com>  Sun, 29 Nov 2026 14:40:00 +0000
+
 python-wb-sdk-pro (2.6.0-1) unstable; urgency=medium
 
   * Release v2.6.0: Add multi-proxy ProxyPool (6-format normalization, LRU

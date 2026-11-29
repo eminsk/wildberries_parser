@@ -13,6 +13,7 @@ Combines:
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
@@ -464,6 +465,22 @@ class WBClient:
         from wb_parser.rank import WBRankTracker
         tracker = WBRankTracker(self, db_path=self._tracker_db_path)
         return tracker.check_rank(nm_id_or_url, query, max_pages=max_pages, sort=sort)
+
+    def fetch_reviews(
+        self,
+        url_or_nm_id: Union[str, int],
+        *,
+        only_this_color: bool = True,
+        limit: int = 100,
+    ):
+        """Fetch sharded buyer reviews via CDN + feedbacks1/2 without LLM enrichment."""
+        from wb_parser.reviews import SmartReviewAnalyzer
+
+        return SmartReviewAnalyzer(self).fetch_reviews(
+            url_or_nm_id,
+            only_this_color=only_this_color,
+            limit=limit,
+        )
 
     def analyze_reviews(
         self,
@@ -1270,6 +1287,93 @@ class AsyncWBClient:
                     seen_ids.add(item.id)
                     collected.append(item)
         return collected
+
+    async def fetch_reviews(
+        self,
+        url_or_nm_id: Union[str, int],
+        *,
+        only_this_color: bool = True,
+        limit: int = 100,
+    ):
+        """Asynchronously fetch sharded buyer reviews via CDN + feedbacks1/2 and build offline summary."""
+        from wb_parser.reviews import ReviewSummary, SmartReviewAnalyzer
+
+        nm_id = extract_nm_id(url_or_nm_id)
+        card = await self.get_card_cdn(nm_id)
+        root_id = card.root or nm_id
+        expected_shard = calculate_feedback_shard(root_id)
+
+        fb_info = await self.get_feedbacks(root_id)
+        if fb_info is None:
+            return ReviewSummary(
+                nm_id=nm_id,
+                root_id=root_id,
+                product_name=card.name,
+                shard=expected_shard,
+                filtered_by_nm=only_this_color,
+            )
+
+        raw_fbs = fb_info.feedbacks or []
+        parsed_items = SmartReviewAnalyzer._extract_reviews_from_feedbacks(
+            raw_fbs=raw_fbs,
+            nm_id=nm_id,
+            only_this_color=only_this_color,
+            limit=limit,
+        )
+        filtered_flag = only_this_color
+        if only_this_color and not parsed_items and raw_fbs:
+            filtered_flag = False
+            parsed_items = SmartReviewAnalyzer._extract_reviews_from_feedbacks(
+                raw_fbs=raw_fbs,
+                nm_id=nm_id,
+                only_this_color=False,
+                limit=limit,
+            )
+
+        return SmartReviewAnalyzer._build_offline_summary(
+            nm_id=nm_id,
+            root_id=root_id,
+            product_name=card.name,
+            shard=fb_info.shard,
+            total_available=fb_info.total_feedback_count or fb_info.feedback_count,
+            reviews=parsed_items,
+            filtered_by_nm=filtered_flag,
+        )
+
+    async def analyze_reviews(
+        self,
+        url_or_nm_id: Union[str, int],
+        *,
+        only_this_color: bool = True,
+        limit: int = 100,
+        ai_key: Optional[str] = None,
+        ai_base_url: Optional[str] = None,
+        ai_model: Optional[str] = None,
+        ai_mode: Optional[str] = None,
+        ai_provider: Optional[str] = None,
+        ai_timeout: float = 25.0,
+    ):
+        """Asynchronously fetch WB buyer reviews and summarize via Offline NLP or configured LLM."""
+        from wb_parser.reviews import SmartReviewAnalyzer
+
+        summary = await self.fetch_reviews(
+            url_or_nm_id,
+            only_this_color=only_this_color,
+            limit=limit,
+        )
+        analyzer = SmartReviewAnalyzer(self)  # type: ignore[arg-type]
+        fn = functools.partial(
+            analyzer.summarize_with_llm,
+            summary,
+            api_key=ai_key,
+            base_url=ai_base_url,
+            model=ai_model,
+            mode=ai_mode,
+            provider=ai_provider,
+            timeout=ai_timeout,
+        )
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, fn)
 
 
 class ParseWB:

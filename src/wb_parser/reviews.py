@@ -16,7 +16,7 @@ import logging
 import os
 import re
 from collections import Counter
-from typing import TYPE_CHECKING, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from wb_parser._model import BaseModel, ConfigDict, Field
 from wb_parser.ai import _detect_any_paid_env, generate_completion, parse_json_payload
@@ -31,19 +31,28 @@ logger = logging.getLogger("wb_parser.reviews")
 class ReviewItem(BaseModel):
     """Single buyer review parsed from `feedbacks1/2.wb.ru`."""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     id: str = ""
     nm_id: int = Field(default=0, alias="nmId")
+    author: str = ""
+    author_country: str = ""
     rating: int = Field(default=5, alias="productValuation")
     text: str = ""
     pros: str = ""
     cons: str = ""
     matching_size: str = Field(default="", alias="matchingSize")
+    matching_description: str = Field(default="", alias="matchingDescription")
+    matching_photo: str = Field(default="", alias="matchingPhoto")
     color: str = ""
     size: str = ""
     created_date: str = Field(default="", alias="createdDate")
     has_answer: bool = False
+    answer_text: str = ""
+    answer_date: str = ""
+    useful_count: int = 0
+    unuseful_count: int = 0
+    photos: List[str] = Field(default_factory=list)
     bables: List[str] = Field(default_factory=list)
 
 
@@ -59,6 +68,8 @@ class ReviewSummary(BaseModel):
     filtered_by_nm: bool = True
     avg_rating: float = 0.0
     rating_distribution: Dict[int, int] = Field(default_factory=dict)
+    photos_count: int = 0
+    answers_count: int = 0
     size_fit: Dict[str, int] = Field(default_factory=dict)
     top_pros: List[str] = Field(default_factory=list)
     top_cons: List[str] = Field(default_factory=list)
@@ -68,6 +79,57 @@ class ReviewSummary(BaseModel):
     summary_mode: str = "offline"
     ai_provider: str = ""
     ai_model: str = ""
+
+
+def _parse_wb_feedback_item(raw: Dict[str, Any], *, default_nm_id: int = 0) -> ReviewItem:
+    """Extract all buyer & seller fields cleanly from a raw `feedbacks1/2.wb.ru` feedback dict."""
+    user = raw.get("wbUserDetails") if isinstance(raw.get("wbUserDetails"), dict) else {}
+    answer = raw.get("answer") if isinstance(raw.get("answer"), dict) else {}
+    votes = raw.get("votes") if isinstance(raw.get("votes"), dict) else {}
+
+    photos: List[str] = []
+    for raw_list in (raw.get("photos"), raw.get("photo")):
+        if not isinstance(raw_list, list):
+            continue
+        for entry in raw_list:
+            val = ""
+            if isinstance(entry, dict):
+                val = str(
+                    entry.get("fullSizeUri")
+                    or entry.get("url")
+                    or entry.get("link")
+                    or entry.get("uri")
+                    or entry.get("minSizeUri")
+                    or entry.get("key")
+                    or ""
+                ).strip()
+            elif entry is not None:
+                val = str(entry).strip()
+            if val and val not in photos:
+                photos.append(val)
+    if isinstance(raw.get("photoIds"), list):
+        for pid in raw["photoIds"]:
+            p_str = str(pid or "").strip()
+            if p_str and p_str not in photos:
+                photos.append(p_str)
+
+    answer_text = str(answer.get("text") or "").strip() if answer else ""
+    answer_date = str(answer.get("createDate") or "").strip() if answer else ""
+
+    return ReviewItem.model_validate(
+        {
+            **raw,
+            "nmId": raw.get("nmId") or default_nm_id,
+            "author": str(user.get("name") or raw.get("author") or "").strip(),
+            "author_country": str(user.get("country") or "").strip(),
+            "has_answer": bool(answer_text or answer),
+            "answer_text": answer_text,
+            "answer_date": answer_date,
+            "useful_count": int(votes.get("pluses") or raw.get("useful_count") or 0),
+            "unuseful_count": int(votes.get("minuses") or raw.get("unuseful_count") or 0),
+            "photos": photos,
+        }
+    )
 
 
 def _extract_phrases(texts: List[str], top_k: int = 5) -> List[str]:
@@ -131,44 +193,22 @@ class SmartReviewAnalyzer:
                 filtered_by_nm=only_this_color,
             )
 
-        parsed_items: List[ReviewItem] = []
         raw_fbs = fb_info.feedbacks or []
-        for raw in raw_fbs:
-            if not isinstance(raw, dict):
-                continue
-            item_nm = int(raw.get("nmId") or 0)
-            if only_this_color and item_nm and item_nm != nm_id:
-                continue
-            has_text = bool(
-                str(raw.get("text") or "").strip()
-                or str(raw.get("pros") or "").strip()
-                or str(raw.get("cons") or "").strip()
-            )
-            if not has_text:
-                continue
-            parsed_items.append(
-                ReviewItem.model_validate(
-                    {**raw, "has_answer": bool(raw.get("answer"))}
-                )
-            )
-            if len(parsed_items) >= limit:
-                break
-
-        # If filtering by exact color yields 0 text reviews, fall back seamlessly to whole card (`root_id`)
+        parsed_items = self._extract_reviews_from_feedbacks(
+            raw_fbs=raw_fbs,
+            nm_id=nm_id,
+            only_this_color=only_this_color,
+            limit=limit,
+        )
         filtered_flag = only_this_color
         if only_this_color and not parsed_items and raw_fbs:
             filtered_flag = False
-            for raw in raw_fbs:
-                if not isinstance(raw, dict):
-                    continue
-                if any(str(raw.get(k) or "").strip() for k in ("text", "pros", "cons")):
-                    parsed_items.append(
-                        ReviewItem.model_validate(
-                            {**raw, "has_answer": bool(raw.get("answer"))}
-                        )
-                    )
-                    if len(parsed_items) >= limit:
-                        break
+            parsed_items = self._extract_reviews_from_feedbacks(
+                raw_fbs=raw_fbs,
+                nm_id=nm_id,
+                only_this_color=False,
+                limit=limit,
+            )
 
         return self._build_offline_summary(
             nm_id=nm_id,
@@ -179,6 +219,32 @@ class SmartReviewAnalyzer:
             reviews=parsed_items,
             filtered_by_nm=filtered_flag,
         )
+
+    @staticmethod
+    def _extract_reviews_from_feedbacks(
+        *,
+        raw_fbs: List[Dict[str, Any]],
+        nm_id: int,
+        only_this_color: bool,
+        limit: int,
+    ) -> List[ReviewItem]:
+        parsed_items: List[ReviewItem] = []
+        for raw in raw_fbs:
+            if not isinstance(raw, dict):
+                continue
+            try:
+                item_nm = int(raw.get("nmId") or 0)
+            except (TypeError, ValueError):
+                item_nm = 0
+            if only_this_color and item_nm and item_nm != nm_id:
+                continue
+            has_text = any(str(raw.get(k) or "").strip() for k in ("text", "pros", "cons"))
+            if not has_text:
+                continue
+            parsed_items.append(_parse_wb_feedback_item(raw, default_nm_id=nm_id))
+            if len(parsed_items) >= limit:
+                break
+        return parsed_items
 
     @staticmethod
     def _build_offline_summary(
@@ -197,12 +263,17 @@ class SmartReviewAnalyzer:
         bables_counter: Counter[str] = Counter()
         pros_pool: List[str] = []
         cons_pool: List[str] = []
+        photos_count = 0
+        answers_count = 0
 
         rating_sum = 0
         for r in reviews:
             val = min(5, max(1, int(r.rating or 5)))
             rating_dist[val] = rating_dist.get(val, 0) + 1
             rating_sum += val
+            photos_count += len(r.photos)
+            if r.has_answer:
+                answers_count += 1
 
             if r.matching_size:
                 size_dist[r.matching_size] += 1
@@ -233,6 +304,8 @@ class SmartReviewAnalyzer:
             filtered_by_nm=filtered_by_nm,
             avg_rating=avg,
             rating_distribution=rating_dist,
+            photos_count=photos_count,
+            answers_count=answers_count,
             size_fit=dict(size_dist),
             top_pros=top_pros,
             top_cons=top_cons,

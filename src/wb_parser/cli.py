@@ -477,8 +477,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             print("Pros (+):", summary.top_pros)
             print("Cons (-):", summary.top_cons)
             if args.output:
-                Path(args.output).write_text(summary.model_dump_json(indent=2), encoding="utf-8")
-                print(f"[+] Saved review summary -> {args.output}")
+                out_p = Path(args.output)
+                if out_p.suffix.lower() == ".xlsx":
+                    reviews_to_excel(summary, out_p)
+                else:
+                    out_p.write_text(summary.model_dump_json(indent=2), encoding="utf-8")
+                print(f"[+] Saved review summary -> {out_p}")
             return 0
 
         if args.command == "card":
