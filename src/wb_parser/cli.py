@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import List, Optional
@@ -72,18 +73,20 @@ def _build_client(args: argparse.Namespace) -> WBClient:
         dest_val = DEST_CODES[dest_val]
     return WBClient(
         dest=int(dest_val),
-        proxy=getattr(args, "proxy", None),
-        proxy_change_url=getattr(args, "proxy_change_url", None),
-        mobileproxy_key=getattr(args, "mobileproxy_key", None),
-        cookies=getattr(args, "cookies", None),
-        wbaas_token=getattr(args, "wbaas_token", None),
+        proxy=getattr(args, "proxy", None) or os.getenv("WB_PROXY"),
+        proxies=getattr(args, "proxies", None) or os.getenv("WB_PROXIES"),
+        proxy_change_url=getattr(args, "proxy_change_url", None) or os.getenv("WB_PROXY_CHANGE_URL"),
+        mobileproxy_key=getattr(args, "mobileproxy_key", None) or os.getenv("WB_MOBILEPROXY_KEY"),
+        cookies=getattr(args, "cookies", None) or os.getenv("WB_COOKIES"),
+        wbaas_token=getattr(args, "wbaas_token", None) or os.getenv("WB_WBAAS_TOKEN"),
         tracker_db=getattr(args, "db", None),
     )
 
 
 def _add_network_args(subparser: argparse.ArgumentParser, *, db_default: Optional[str] = "wb_prices.db") -> None:
     subparser.add_argument("--dest", default=str(DEFAULT_DEST), help="WB region destination ID or city name")
-    subparser.add_argument("--proxy", default=None, help="Proxy URL (http://user:pass@ip:port or socks5://...)")
+    subparser.add_argument("--proxy", default=None, help="Proxy URL (6 formats supported or WB_PROXY)")
+    subparser.add_argument("--proxies", default=None, help="Multi-proxy list (comma/newline separated, .txt file, or WB_PROXIES)")
     subparser.add_argument("--proxy-change-url", default=None, help="Mobile proxy rotation URL")
     subparser.add_argument("--mobileproxy-key", default=None, help="MobileProxy.rent/space API rotation key")
     subparser.add_argument("--cookies", default=None, help="Optional browser Cookie header string")
@@ -363,8 +366,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         return main_gui()
 
     if args.command == "bot":
-        import os
-
         token = (args.tg_token or os.getenv("WB_TG_TOKEN", "")).strip()
         if not token:
             print("Error: --tg-token or WB_TG_TOKEN environment variable is required.", file=sys.stderr)
@@ -372,9 +373,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         dest_val = DEST_CODES.get(args.dest, args.dest)
         bot = WBTelegramBot(
             bot_token=token,
-            proxy=args.proxy,
-            proxy_change_url=args.proxy_change_url,
-            mobileproxy_key=args.mobileproxy_key,
+            proxy=args.proxy or os.getenv("WB_PROXY"),
+            proxies=getattr(args, "proxies", None) or os.getenv("WB_PROXIES"),
+            proxy_change_url=args.proxy_change_url or os.getenv("WB_PROXY_CHANGE_URL"),
+            mobileproxy_key=args.mobileproxy_key or os.getenv("WB_MOBILEPROXY_KEY"),
+            cookies=args.cookies or os.getenv("WB_COOKIES"),
+            wbaas_token=args.wbaas_token or os.getenv("WB_WBAAS_TOKEN"),
             tg_proxy=args.tg_proxy or os.getenv("WB_TG_PROXY"),
             channel_id=args.channel_id or os.getenv("WB_TG_CHANNEL"),
             dest=int(dest_val),
@@ -392,6 +396,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         from wb_parser.mcp_server import WBMCPServer
         srv = WBMCPServer(
             proxy=args.proxy,
+            proxies=getattr(args, "proxies", None),
             proxy_change_url=args.proxy_change_url,
             mobileproxy_key=args.mobileproxy_key,
             cookies=args.cookies,

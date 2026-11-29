@@ -12,7 +12,7 @@ import io
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 from wb_parser.client import WBClient, filter_products
 from wb_parser.export import to_excel
@@ -180,22 +180,26 @@ class WBMCPServer:
         self,
         *,
         proxy: Optional[str] = None,
+        proxies: Optional[Union[str, Sequence[str]]] = None,
         proxy_change_url: Optional[str] = None,
         mobileproxy_key: Optional[str] = None,
         cookies: Optional[str] = None,
         wbaas_token: Optional[str] = None,
+        tg_proxy: Optional[str] = None,
         tracker_db: Optional[str] = None,
         client: Optional[WBClient] = None,
     ) -> None:
         from wb_parser.config import resolve_proxy_change_url
 
         self.proxy = proxy or os.environ.get("WB_PROXY")
+        self.proxies = proxies if proxies is not None else os.environ.get("WB_PROXIES")
         self.proxy_change_url = resolve_proxy_change_url(
             proxy_change_url or os.environ.get("WB_PROXY_CHANGE_URL"),
             mobileproxy_key or os.environ.get("WB_MOBILEPROXY_KEY"),
         )
         self.cookies = cookies or os.environ.get("WB_COOKIES")
         self.wbaas_token = wbaas_token or os.environ.get("WB_WBAAS_TOKEN")
+        self.tg_proxy = tg_proxy or os.environ.get("WB_TG_PROXY")
         self.tracker_db = tracker_db or os.environ.get("WB_TRACKER_DB") or "wb_prices.db"
         self._client = client
 
@@ -204,6 +208,7 @@ class WBMCPServer:
         if self._client is None:
             self._client = WBClient(
                 proxy=self.proxy,
+                proxies=self.proxies,
                 proxy_change_url=self.proxy_change_url,
                 cookies=self.cookies,
                 wbaas_token=self.wbaas_token,

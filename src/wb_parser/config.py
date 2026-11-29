@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 TELEGRAM_CHANNEL_URL = "https://t.me/avito_sdk_pro"
-DOCS_URL = "https://eminsk.github.io/"
+DOCS_URL = "https://eminsk.github.io/wb-sdk-pro.html"
 ISSUES_URL = "https://github.com/eminsk/wildberries_parser/issues"
 REPO_URL = "https://github.com/eminsk/wildberries_parser"
 UPSTREAMS_URL = "https://cdn.wbbasket.ru/api/v3/upstreams"
@@ -69,10 +69,16 @@ class WBConfig:
     currency: str = "rub"
     lang: str = "ru"
     proxy: Optional[str] = None
+    proxies: List[str] = field(default_factory=list)
     proxy_change_url: Optional[str] = None
     mobileproxy_key: Optional[str] = None
+    proxy_min_interval: float = 4.0
+    proxy_cooldown: float = 60.0
+    direct_min_interval: float = 1.0
+    impersonate: str = "auto"
     cookies: Optional[str] = None
     wbaas_token: Optional[str] = None
+    user_agent: Optional[str] = None
     min_price: int = 0
     max_price: int = 999_999_999
     min_discount: int = 0
@@ -121,6 +127,13 @@ class WBConfig:
             if hasattr(cfg, key):
                 if key == "output_dir":
                     value = Path(value)
+                elif key == "proxies":
+                    if isinstance(value, str):
+                        value = [ln.strip() for ln in value.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+                    elif isinstance(value, (list, tuple)):
+                        value = [str(v).strip() for v in value if str(v).strip()]
+                    else:
+                        value = []
                 setattr(cfg, key, value)
         return cfg
 

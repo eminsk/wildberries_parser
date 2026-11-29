@@ -1,3 +1,18 @@
+python-wb-sdk-pro (2.6.0-1) unstable; urgency=medium
+
+  * Release v2.6.0: Add multi-proxy ProxyPool (6-format normalization, LRU
+    selection, per-proxy pacing, exponential WAF cooldown & failover), verified
+    Chrome/Safari TLS profile auto-rotation (`chrome136`/`chrome131`/`chrome124`/
+    `safari184_ios`, avoiding `safari180_ios`), automatic `x-wbaas-token`
+    User-Agent + `sec-ch-ua*` client-hint extraction, session/socket discard
+    after IP rotation, preset catalog `{shardKey, query: 'preset=...'}` redirect
+    support, full AsyncWBClient & async WBWalletCalculator parity, SQLite
+    `contextlib.closing` WinError 32 fix, GUI ProxyPool + non-blocking Telegram
+    check + full Ping diagnostics, and `/proxies` + `/tg_proxy` + `/proxy off`
+    Bot commands.
+
+ -- eminsk <M_N_Nik@yahoo.com>  Sun, 29 Nov 2026 14:00:00 +0000
+
 python-wb-sdk-pro (2.5.1-1) unstable; urgency=medium
 
   * Release v2.5.1: Full Russian README.md and PyPI documentation localization

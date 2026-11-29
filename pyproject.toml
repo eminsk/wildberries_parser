@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "wb-sdk-pro"
-version = "2.5.1"
+version = "2.6.0"
 description = "Универсальный парсер Wildberries и Python SDK (Sync/Async): интерактивный Telegram-бот (WBTelegramBot), 13 команд CLI, 9 инструментов MCP, бесплатный/платный AI (g4f, Ollama, OpenAI, DeepSeek, OpenRouter) и 7-вкладочный Desktop GUI (Windows .exe) — CDN-карточки, feedbacks1/2, WB Кошелёк, позиции, отзывы и Excel"
 readme = "README.md"
 authors = [
@@ -105,7 +105,7 @@ wb-mcp = "wb_parser.mcp_server:main_mcp"
 
 [project.urls]
 Homepage = "https://github.com/eminsk/wildberries_parser"
-Documentation = "https://eminsk.github.io/"
+Documentation = "https://eminsk.github.io/wb-sdk-pro.html"
 Repository = "https://github.com/eminsk/wildberries_parser"
 Issues = "https://github.com/eminsk/wildberries_parser/issues"
 

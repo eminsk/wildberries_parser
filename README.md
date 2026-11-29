@@ -6,12 +6,13 @@
   <b>Универсальный комплекс Wildberries: Sync/Async SDK + Интерактивный Telegram-бот (`WBTelegramBot`) + Автономный Windows .exe GUI + CDN-роутер + WB Кошелёк + Трекер позиций + Умные отзывы + Бесплатный/Платный AI (`g4f` / Ollama / OpenAI / DeepSeek / OpenRouter) + 13 команд CLI + 9 инструментов MCP</b>
 </p>
 
-[![Релиз](https://img.shields.io/badge/релиз-v2.5.1-7c3aed.svg?style=flat&logo=github)](https://github.com/eminsk/wildberries_parser/releases/tag/v2.5.1)
+[![Релиз](https://img.shields.io/badge/релиз-v2.6.0-7c3aed.svg?style=flat&logo=github)](https://github.com/eminsk/wildberries_parser/releases/tag/v2.6.0)
+[![Документация](https://img.shields.io/badge/документация-RU_%2F_EN-7c3aed.svg?style=flat)](https://eminsk.github.io/wb-sdk-pro.html)
 [![Бесплатный тест прокси 3 часа](https://img.shields.io/badge/Прокси_без_VPN-Тест_3_часа_бесплатно-00C853?style=flat&logo=cloudflare&logoColor=white)](https://mobileproxy.rent/user.html?free&p=279117)
 [![PyPI](https://img.shields.io/pypi/v/wb-sdk-pro.svg?style=flat&logo=pypi&color=blue)](https://pypi.org/project/wb-sdk-pro/)
 [![Python](https://img.shields.io/badge/python-3.8%20--%203.16+%20%7C%20PyPy%20%7C%20No--GIL-3776AB.svg?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![uv](https://img.shields.io/badge/uv-package%20manager-DE5FE9.svg?style=flat)](https://github.com/astral-sh/uv)
-[![Тесты](https://img.shields.io/badge/pytest-40%20passed%20%C3%97%2018%20runtimes-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/wildberries_parser/tree/master/tests)
+[![Тесты](https://img.shields.io/badge/pytest-49%20passed%20%C3%97%2018%20runtimes-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/wildberries_parser/tree/master/tests)
 [![Desktop GUI](https://img.shields.io/badge/Desktop%20GUI-Windows%20.exe%20%7C%207%20Вкладок%20%7C%20CustomTkinter-blueviolet.svg?style=flat)](https://github.com/eminsk/wildberries_parser#desktop-gui)
 [![MCP](https://img.shields.io/badge/MCP-9%20инструментов%20JSON--RPC%202.0-00C853.svg?style=flat)](https://github.com/eminsk/wildberries_parser#mcp-server-for-ai-agents)
 [![Telegram Канал](https://img.shields.io/badge/Telegram_Канал-@avito__sdk__pro-26A5E4?style=flat&logo=telegram&logoColor=white)](https://t.me/avito_sdk_pro)
@@ -40,18 +41,18 @@
 | **Free-Threaded (No-GIL)** | 3.13t, 3.14t, 3.15t, 3.16t | ✅ Потокобезопасно (`RLock` + `wb_parser._model`) |
 | **PyPy** | 3.8 (Linux CI), 3.9, 3.10, 3.11, 3.12 | ✅ Все 40 тестов без C/Rust-зависимостей |
 
-Ядро SDK, CLI и MCP-сервера написано на чистом Python (`wb_parser._model` вместо `pydantic`) с каскадным HTTP-транспортом (`curl_cffi` с TLS Chrome 124 если установлен → `httpx[http2]` → `requests`), поэтому устанавливается и работает на **18 рантаймах Python** без компиляции Rust/C-зависимостей.
+Ядро SDK, CLI и MCP-сервера написано на чистом Python (`wb_parser._model` вместо `pydantic`) с каскадным HTTP-транспортом (`curl_cffi` с авторотацией verified-профилей `chrome136`/`chrome131`/`chrome124`/`safari184_ios` → `httpx[http2]` → `requests`), поэтому устанавливается и работает на **18 рантаймах Python** без компиляции Rust/C-зависимостей.
 
 ---
 
-## 🚀 Основные модули (`v2.5.1`)
+## 🚀 Основные модули (`v2.6.0`)
 
 1. **Ядро парсера, Async-клиент и CDN-роутер (`shards.py`, `client.py`, `http.py`):**
    - Исправлена маршрутизация отзывов **`feedbacks1` / `feedbacks2`** по точной формуле `root_id % 100 >= 50` (с резервным переключением на второй шард).
    - Поддержка **всех 65+ корзин (`basket-01..65+`)** + математическая экстраполяция выше `vol 28,805` и живая синхронизация карты с `https://cdn.wbbasket.ru/api/v3/upstreams`.
    - Актуальные фото **`.webp`** на `wbbasket.ru`, история цен `price-history.json` и прямой сбор карточек из CDN `card.json` **без банов WBAAS 498 и без прокси**.
-   - Синхронный `WBClient` (включая смешанный сбор `scrape_targets`), асинхронный `AsyncWBClient` (`gather_cards` с ограничением конкурентности) и совместимая обёртка `ParseWB` / `Item` / `Items` / `Feedback`.
-   - Устойчивый HTTP-слой: принудительный IPv4, HTTP/SOCKS5-прокси, ротация IP (`proxy_change_url` / `mobileproxy_key`), опциональный Chrome TLS через `[tls]` (`curl_cffi`), экспоненциальный backoff с джиттером.
+   - Синхронный `WBClient` (смешанный сбор `scrape_targets` + редирект каталогов `{shardKey, query: 'preset=...'}`), полностью асинхронный `AsyncWBClient` (`search`, `get_seller_catalog`, `gather_cards`, async `WBWalletCalculator`, `ping`) и совместимая обёртка `ParseWB` / `Item` / `Items` / `Feedback`.
+   - Устойчивый HTTP-слой и **`ProxyPool`**: 6 форматов прокси (LRU + экспоненциальный cooldown + failover), сброс keepalive/cookies после смены IP, авто-выравнивание `User-Agent` и `sec-ch-ua*` по токену `x_wbaas_token`, принудительный IPv4 и защита SQLite на Windows.
 
 2. **Калькулятор цены с WB Кошельком (`wallet.py`, из `wb_rank`):**
    - Забирает актуальные ставки из `default-payment.json` («Незалогиненный кошелёк» и «ВБ Клуб») и лимиты из `settings-front.json` (`wlt1DiscountDisplayMaxPrice`, `pricesDeltaToShowSale`) с резервным зеркалом `geobasket` и округлением `ROUND_FLOOR`.
@@ -350,7 +351,7 @@ uv run python run_telegram_bot.py
 }
 ```
 
-Переменные окружения: `WB_PROXY`, `WB_PROXY_CHANGE_URL`, `WB_COOKIES`, `WB_WBAAS_TOKEN`, `WB_TRACKER_DB`, `WB_AI_MODE`, `WB_AI_PROVIDER`, `WB_AI_MODEL`, `WB_AI_BASE_URL`, `WB_AI_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `PROXYAPI_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`.
+Переменные окружения: `WB_PROXY`, `WB_PROXIES`, `WB_PROXY_CHANGE_URL`, `WB_COOKIES`, `WB_WBAAS_TOKEN`, `WB_TG_PROXY`, `WB_TRACKER_DB`, `WB_AI_MODE`, `WB_AI_PROVIDER`, `WB_AI_MODEL`, `WB_AI_BASE_URL`, `WB_AI_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `PROXYAPI_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`.
 
 Инструменты: `wb_get_card`, `wb_get_feedbacks`, `wb_search`, `wb_get_seller_catalog`, `wb_price_drops`, `wb_wallet_price`, `wb_check_rank`, `wb_smart_reviews`, `wb_ai_providers`.
 
@@ -362,7 +363,7 @@ uv run python run_telegram_bot.py
 uv run pytest
 ```
 
-**40 тестов** подтверждены на всех версиях Python в GitHub Actions на **Linux, Windows и macOS** (CPython 3.8–3.16, Free-Threaded 3.13t–3.16t, PyPy 3.8–3.12): шардинг, модели, TOML/JSON-конфиг, sync/async клиенты, MobileProxy-ротация, WB Кошелёк, ранжирование, отзывы, Free/Paid AI-движок (`g4f`, Ollama/`OLLAMA_BASE_URL`, OpenAI/DeepSeek/Groq), Excel (`to_excel`, `reviews_to_excel`, `rank_results_to_excel`), интерактивный `WBTelegramBot`, 9 инструментов MCP, 13 команд CLI, GUI (включая иконки и `.exe`) и потокобезопасность без GIL.
+**49 тестов** подтверждены на всех версиях Python в GitHub Actions на **Linux, Windows и macOS** (CPython 3.8–3.16, Free-Threaded 3.13t–3.16t, PyPy 3.8–3.12): `ProxyPool` (6 форматов, failover), `x-wbaas-token` UA alignment, `preset` редирект, async `WBWalletCalculator`/`AsyncWBClient`, SQLite Windows cleanup, интерактивный `WBTelegramBot` (`/proxies`, `/tg_proxy`), 9 инструментов MCP, 13 команд CLI и потокобезопасность без GIL.
 
 ---
 

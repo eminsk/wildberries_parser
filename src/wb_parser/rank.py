@@ -8,6 +8,7 @@ historical rank trajectories in SQLite to track climbs/drops (`rank_delta`).
 
 from __future__ import annotations
 
+from contextlib import closing, contextmanager
 import logging
 import sqlite3
 import threading
@@ -60,10 +61,12 @@ class WBRankTracker:
         self._lock = threading.RLock()
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        return conn
+    @contextmanager
+    def _connect(self):
+        with closing(sqlite3.connect(str(self.db_path), timeout=30.0)) as conn:
+            conn.row_factory = sqlite3.Row
+            with conn:
+                yield conn
 
     def _init_db(self) -> None:
         with self._lock:

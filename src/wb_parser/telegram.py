@@ -38,8 +38,15 @@ from wb_parser.config import (
     TELEGRAM_CHANNEL_URL,
     resolve_proxy_change_url,
 )
+from wb_parser.exceptions import WBValidationError
 from wb_parser.export import rank_results_to_excel, reviews_to_excel, to_excel
 from wb_parser.models import WBProduct
+from wb_parser.proxy_pool import (
+    has_masked_proxy_password,
+    mask_proxy_url as _mask_pool_proxy_url,
+    normalize_proxy_url,
+    parse_proxy_list,
+)
 from wb_parser.shards import classify_target
 from wb_parser.tracker import WBPriceTracker
 
@@ -63,10 +70,7 @@ def mask_proxy_url(proxy: Optional[str]) -> str:
     raw = (proxy or "").strip()
     if not raw:
         return "НЕ ПОДКЛЮЧЕН (прямой IP)"
-    masked = re.sub(r"://([^:\s]{1,3})[^:\s]*:([^@\s]+)@", r"://\1***:***@", raw)
-    if masked == raw and "@" in raw:
-        masked = re.sub(r"^([^:\s]{1,3})[^:\s]*:([^@\s]+)@", r"\1***:***@", raw)
-    return masked
+    return _mask_pool_proxy_url(raw)
 
 
 def render_progress_bar(current: int, total: int, width: int = 16) -> str:
@@ -456,6 +460,8 @@ class TelegramNotifier:
             {"command": "workers", "description": "🧵 Потоки парсинга (1..16)"},
             {"command": "limit", "description": "📦 Лимит товаров (10..5000)"},
             {"command": "proxy", "description": "🌐 Настройка мобильного прокси"},
+            {"command": "proxies", "description": "🗂 Пул прокси (ProxyPool)"},
+            {"command": "tg_proxy", "description": "✈ Прокси для Telegram API"},
             {"command": "code", "description": "💻 Готовый Python-код SDK"},
             {"command": "status", "description": "📊 Текущие параметры бота"},
             {"command": "help", "description": "ℹ️ Справка и примеры"},
@@ -642,6 +648,11 @@ class WBTelegramBot:
         proxy_change_url: Optional[str] = None,
         mobileproxy_key: Optional[str] = None,
         *,
+        proxies: Optional[Union[str, Path, Sequence[str]]] = None,
+        proxy_min_interval: Optional[float] = None,
+        proxy_cooldown: float = 60.0,
+        cookies: Optional[str] = None,
+        wbaas_token: Optional[str] = None,
         tg_proxy: Optional[str] = None,
         channel_id: Optional[Union[str, int]] = None,
         dest: int = DEFAULT_DEST,
@@ -653,7 +664,17 @@ class WBTelegramBot:
         tracker_db: Union[str, Path] = "wb_prices.db",
     ) -> None:
         self.bot_token = (bot_token or "").strip()
-        self.proxy = proxy.strip() if proxy and proxy.strip() else None
+        raw_proxy = proxy.strip() if proxy and proxy.strip() else None
+        if raw_proxy and has_masked_proxy_password(raw_proxy):
+            raise WBValidationError("Proxy password appears masked ('***'). Provide full credentials.")
+        if proxies is not None and has_masked_proxy_password(proxies):
+            raise WBValidationError("Proxy pool contains masked passwords ('***'). Provide full credentials.")
+        self.proxy = normalize_proxy_url(raw_proxy) if raw_proxy else None
+        self.proxies: List[str] = parse_proxy_list(proxies) if proxies else []
+        self.proxy_min_interval = proxy_min_interval
+        self.proxy_cooldown = float(proxy_cooldown)
+        self.cookies = cookies
+        self.wbaas_token = wbaas_token
         self.mobileproxy_key = (mobileproxy_key or "").strip() or None
         self.proxy_change_url = resolve_proxy_change_url(proxy_change_url, self.mobileproxy_key)
         self.tg_proxy = normalize_tg_proxy(tg_proxy)
@@ -691,8 +712,13 @@ class WBTelegramBot:
         return WBClient(
             dest=self.dest,
             proxy=self.proxy,
+            proxies=self.proxies or None,
             proxy_change_url=self.proxy_change_url,
             mobileproxy_key=self.mobileproxy_key,
+            proxy_min_interval=self.proxy_min_interval,
+            proxy_cooldown=self.proxy_cooldown,
+            cookies=self.cookies,
+            wbaas_token=self.wbaas_token,
             tracker_db=self.tracker_db,
         )
 
@@ -788,7 +814,15 @@ class WBTelegramBot:
         }
 
     def _status_text(self) -> str:
-        proxy_state = f"✅ {html.escape(mask_proxy_url(self.proxy))}" if self.proxy else "❌ Не задан"
+        if self.proxies:
+            proxy_state = (
+                f"✅ Пул: <code>{len(self.proxies)}</code> шт. "
+                f"(<code>{html.escape(mask_proxy_url(self.proxies[0]))}</code>)"
+            )
+        elif self.proxy:
+            proxy_state = f"✅ {html.escape(mask_proxy_url(self.proxy))}"
+        else:
+            proxy_state = "❌ Не задан"
         rot_state = "✅ Активна (MobileProxy)" if self.proxy_change_url else "❌ Не задана"
         tg_p_state = f"✅ {html.escape(mask_proxy_url(self.tg_proxy))}" if self.tg_proxy else "Прямой"
         cdn_state = "ВКЛ (card.json + фото + отзывы)" if self.enrich_cdn else "ВЫКЛ (быстрая выдача)"
@@ -826,15 +860,23 @@ class WBTelegramBot:
 
     def _proxy_info_text(self) -> str:
         proxy_state = f"✅ {html.escape(mask_proxy_url(self.proxy))}" if self.proxy else "❌ Не задан"
+        pool_state = f"✅ {len(self.proxies)} шт." if self.proxies else "❌ Не задан"
         rot_state = "✅ Активна (MobileProxy)" if self.proxy_change_url else "❌ Не задана"
+        tg_p_state = f"✅ {html.escape(mask_proxy_url(self.tg_proxy))}" if self.tg_proxy else "Прямой"
         return (
-            "🌐 <b>Мобильные прокси Wildberries SDK Pro</b>\n\n"
-            f"• <b>Текущий прокси:</b> {proxy_state}\n"
+            "🌐 <b>Прокси и ProxyPool WB SDK Pro</b>\n\n"
+            f"• <b>Одиночный прокси:</b> {proxy_state}\n"
+            f"• <b>Пул прокси (LRU):</b> {pool_state}\n"
             f"• <b>Автосмена IP:</b> {rot_state}\n"
+            f"• <b>Прокси Telegram API:</b> {tg_p_state}\n"
             "• <b>Ротация на 429/WBAAS:</b> автоматическая\n"
             "• <b>Маскировка паролей:</b> 🔒 включена\n\n"
-            "💡 <b>Смена прокси прямо из чата:</b>\n"
-            "<code>/proxy http://user:pass@ip:port [ключ_mobileproxy_или_url]</code>\n\n"
+            "💡 <b>Команды управления прокси:</b>\n"
+            "<code>/proxy http://user:pass@ip:port [ключ_mobileproxy]</code>\n"
+            "<code>/proxy off</code> — отключить прокси\n"
+            "<code>/proxies ip:port:user:pass ...</code> — задать пул\n"
+            "<code>/proxies off</code> — очистить пул\n"
+            "<code>/tg_proxy socks5://127.0.0.1:1080</code> (или <code>off</code>)\n\n"
             f"🎁 <a href=\"{MOBILEPROXY_FREE_TRIAL_URL}\">Получить бесплатный тест 4G/LTE прокси на 3 часа (РФ без VPN)</a>"
         )
 
@@ -870,7 +912,9 @@ class WBTelegramBot:
             "• <code>/rank 141217830 кроссовки</code> — позиция карточки в выдаче (+ Excel)\n"
             "• <code>/reviews 141217830</code> — умный разбор отзывов (+ Excel)\n"
             "• <code>/workers 4</code> | <code>/limit 200</code> — потоки и лимит\n"
-            "• <code>/proxy http://user:pass@ip:port [key]</code> — сменить прокси"
+            "• <code>/proxy http://user:pass@ip:port [key]</code> (или <code>/proxy off</code>) — прокси WB\n"
+            "• <code>/proxies lista...</code> (или <code>/proxies off</code>) — ProxyPool\n"
+            "• <code>/tg_proxy socks5://...</code> (или <code>/tg_proxy off</code>) — прокси Telegram API"
         )
 
     def _run_search_flow(
@@ -885,7 +929,7 @@ class WBTelegramBot:
             target_chats.append(self.channel_id)
 
         notifier = self._new_notifier(target_chats)
-        use_mob = bool(self.proxy or self.proxy_change_url)
+        use_mob = bool(self.proxy or self.proxies or self.proxy_change_url)
         progress_ids: Dict[str, int] = {}
         if not suppress_individual_progress:
             progress_ids = notifier.start_progress(
@@ -1362,10 +1406,93 @@ class WBTelegramBot:
             t.start()
             return
 
-        if text.startswith("/proxy"):
+        cmd_token = text.split()[0].lower().split("@")[0]
+
+        if cmd_token == "/proxies":
+            arg = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else ""
+            if not arg:
+                if not self.proxies:
+                    notifier.send_message(
+                        "🗂 <b>Пул прокси WB пуст.</b>\n"
+                        "Отправьте список (поддерживаются все 6 форматов):\n"
+                        "<code>/proxies\nip1:port:user:pass\nip2:port@user:pass</code>",
+                        reply_markup=self._back_keyboard(),
+                    )
+                else:
+                    lines = "\n".join(
+                        f"• <code>{html.escape(mask_proxy_url(p))}</code>" for p in self.proxies[:10]
+                    )
+                    extra = f"\n...и ещё {len(self.proxies) - 10}" if len(self.proxies) > 10 else ""
+                    notifier.send_message(
+                        f"🗂 <b>Пул прокси WB ({len(self.proxies)} шт.):</b>\n{lines}{extra}",
+                        reply_markup=self._back_keyboard(),
+                    )
+                return
+            if arg.lower() in ("off", "clear", "none", "reset", "нет", "выкл"):
+                self.proxies = []
+                notifier.send_message("✅ <b>Пул прокси WB очищен.</b>", reply_markup=self._main_keyboard())
+                return
+            if has_masked_proxy_password(arg):
+                notifier.send_message("❌ Обнаружен замаскированный пароль (<code>***</code>). Передайте реальные данные прокси.")
+                return
+            parsed_pool = parse_proxy_list(arg)
+            if not parsed_pool:
+                notifier.send_message("❌ Не удалось распознать ни одного корректного адреса прокси.")
+                return
+            self.proxies = parsed_pool
+            notifier.send_message(
+                f"✅ <b>Пул прокси WB обновлён!</b>\n"
+                f"🗂 Загружено: <b>{len(self.proxies)}</b> шт.\n"
+                f"🔹 Первый: <code>{html.escape(mask_proxy_url(self.proxies[0]))}</code>",
+                reply_markup=self._main_keyboard(),
+            )
+            return
+
+        if cmd_token == "/tg_proxy":
+            arg = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else ""
+            if not arg:
+                state = f"✅ <code>{html.escape(mask_proxy_url(self.tg_proxy))}</code>" if self.tg_proxy else "Прямой (без прокси)"
+                notifier.send_message(
+                    f"✈ <b>Прокси Telegram API:</b> {state}\n"
+                    "Задать: <code>/tg_proxy socks5://127.0.0.1:1080</code> | Выкл: <code>/tg_proxy off</code>",
+                    reply_markup=self._back_keyboard(),
+                )
+                return
+            if arg.lower() in ("off", "clear", "none", "reset", "нет", "выкл"):
+                self.tg_proxy = None
+                self._new_notifier(chat_id).send_message(
+                    "✅ <b>Прокси Telegram API отключён (прямое подключение).</b>",
+                    reply_markup=self._main_keyboard(),
+                )
+                return
+            if has_masked_proxy_password(arg):
+                notifier.send_message("❌ Обнаружен замаскированный пароль (<code>***</code>).")
+                return
+            norm_tg = normalize_proxy_url(arg) or normalize_tg_proxy(arg)
+            self.tg_proxy = norm_tg
+            notifier.send_message(
+                f"✅ <b>Прокси Telegram API обновлён:</b> <code>{html.escape(mask_proxy_url(self.tg_proxy))}</code>",
+                reply_markup=self._main_keyboard(),
+            )
+            return
+
+        if cmd_token == "/proxy":
             parts = text.split()
             if len(parts) >= 2:
-                self.proxy = parts[1].strip()
+                arg = parts[1].strip()
+                if arg.lower() in ("off", "clear", "none", "reset", "нет", "выкл"):
+                    self.proxy = None
+                    self.proxy_change_url = None
+                    self.mobileproxy_key = None
+                    notifier.send_message(
+                        "✅ <b>Одиночный прокси и авторотация WB отключены.</b>",
+                        reply_markup=self._main_keyboard(),
+                    )
+                    return
+                if has_masked_proxy_password(arg):
+                    notifier.send_message("❌ Обнаружен замаскированный пароль (<code>***</code>). Передайте реальный пароль.")
+                    return
+                self.proxy = normalize_proxy_url(arg) or arg
                 if len(parts) >= 3:
                     rot_arg = parts[2].strip()
                     self.proxy_change_url = resolve_proxy_change_url(rot_arg, rot_arg)

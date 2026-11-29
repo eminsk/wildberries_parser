@@ -16,7 +16,7 @@ Supports CPython 3.8-3.16, PyPy 3.8-3.12, and Free-Threaded No-GIL (3.13t-3.16t)
 
 from __future__ import annotations
 
-__version__ = "2.5.1"
+__version__ = "2.6.0"
 
 from wb_parser.ai import (
     AI_PROVIDER_PRESETS,
@@ -61,6 +61,7 @@ from wb_parser.export import (
     to_json,
     to_jsonl,
 )
+from wb_parser.http import extract_wbaas_user_agent
 from wb_parser.models import (
     Feedback,
     FeedbackInfo,
@@ -69,6 +70,14 @@ from wb_parser.models import (
     PriceRecord,
     WBProduct,
     WBSearchPage,
+)
+from wb_parser.proxy_pool import (
+    DEFAULT_IMPERSONATE_POOL,
+    ProxyPool,
+    ProxySlot,
+    has_masked_proxy_password,
+    normalize_proxy_url,
+    parse_proxy_list,
 )
 from wb_parser.rank import RankResult, WBRankTracker
 from wb_parser.reviews import ReviewItem, ReviewSummary, SmartReviewAnalyzer
@@ -107,6 +116,7 @@ __all__ = [
     "BotInstanceLock",
     "DEFAULT_BASKET_RANGES",
     "DEFAULT_DEST",
+    "DEFAULT_IMPERSONATE_POOL",
     "DEST_CODES",
     "DONATE_TRONSCAN_URL",
     "DONATE_USDT_TRC20",
@@ -119,6 +129,8 @@ __all__ = [
     "MOBILEPROXY_REFERRAL_URL",
     "ParseWB",
     "PriceRecord",
+    "ProxyPool",
+    "ProxySlot",
     "RankResult",
     "ReviewItem",
     "ReviewSummary",
@@ -144,14 +156,18 @@ __all__ = [
     "classify_target",
     "extract_nm_id",
     "extract_seller_id",
+    "extract_wbaas_user_agent",
     "feedback_url",
     "filter_products",
     "find_ai_provider",
     "generate_completion",
+    "has_masked_proxy_password",
     "is_g4f_available",
     "list_ai_providers",
     "mask_proxy_url",
+    "normalize_proxy_url",
     "normalize_tg_proxy",
+    "parse_proxy_list",
     "quick_scan_ai_providers",
     "rank_results_to_excel",
     "render_progress_bar",

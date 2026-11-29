@@ -1,0 +1,66 @@
+context:
+  version: "2.6.0"
+
+package:
+  name: wb-sdk-pro
+  version: ${{ version }}
+
+source:
+  url: https://pypi.org/packages/source/w/wb-sdk-pro/wb_sdk_pro-${{ version }}.tar.gz
+  sha256: 8c063983bd5263f395b24faa9df7829f40f5e965cdf5b620c42067a812a33fee
+
+build:
+  number: 0
+  noarch: python
+  script: ${{ PYTHON }} -m pip install . -vv --no-deps --no-build-isolation
+  python:
+    entry_points:
+      - wb-parser = wb_parser.cli:main
+      - wb-sdk = wb_parser.cli:main
+      - wb-gui = wb_parser.gui:main_gui
+      - wb-mcp = wb_parser.mcp_server:main_mcp
+
+requirements:
+  host:
+    - python ${{ python_min }}.*
+    - pip
+    - hatchling
+  run:
+    - python >=${{ python_min }}
+    - httpx >=0.27.0
+    - h2
+    - openpyxl >=3.1.0
+    - requests >=2.31.0
+    - tomli >=2.0.0
+
+tests:
+  - python:
+      python_version:
+        - ${{ python_min }}.*
+        - "*"
+      imports:
+        - wb_parser
+      pip_check: true
+  - script:
+      - wb-parser --help
+      - wb-sdk --help
+      - wb-mcp --help
+      - 'python -c "import wb_parser; assert wb_parser.__version__ == ''${{ version }}''"'
+
+about:
+  homepage: https://github.com/eminsk/wildberries_parser
+  summary: All-in-One Wildberries Sync/Async SDK, CLI, Native MCP Server, Free/Paid AI & Desktop GUI
+  description: |
+    Wildberries SDK Pro (`wb-sdk-pro` / `wb_parser`) provides a Sync/Async client for
+    Wildberries CDN cards (`wbbasket.ru`), sharded reviews (`feedbacks1`/`feedbacks2`),
+    live WB Wallet pricing, search/seller catalogs with preset redirect, SQLite price &
+    rank tracking, Smart Review Analyzer (Offline, Free g4f/Ollama, Paid LLMs), CLI,
+    MCP Server, and CustomTkinter Desktop GUI.
+  license: MIT
+  license_file: LICENSE
+  repository: https://github.com/eminsk/wildberries_parser
+  documentation: https://eminsk.github.io/wb-sdk-pro.html
+
+extra:
+  recipe-maintainers:
+    - eminsk

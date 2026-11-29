@@ -15,9 +15,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Union
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+import urllib.parse
 
-from wb_parser.config import DEFAULT_DEST, UPSTREAMS_URL, resolve_proxy_change_url
+from wb_parser.config import DEFAULT_DEST, UPSTREAMS_URL, WBConfig, resolve_proxy_change_url
+from wb_parser.proxy_pool import ProxyPool
 from wb_parser.exceptions import (
     WBAntiBotError,
     WBNetworkError,
@@ -70,6 +72,23 @@ def _extract_products_list(payload: Any) -> List[Dict[str, Any]]:
     if isinstance(data, dict) and isinstance(data.get("products"), list):
         return data["products"]
     return []
+
+
+def _resolve_preset_redirect(payload: Any) -> Optional[Tuple[str, str]]:
+    """Extract WB preset catalog URL + preset ID when search returns `{shardKey, query: 'preset=...'}`."""
+    if not isinstance(payload, dict):
+        return None
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    shard_key = str(payload.get("shardKey") or data.get("shardKey") or "").strip()
+    query_str = str(payload.get("query") or data.get("query") or "").strip()
+    if not shard_key or not query_str:
+        return None
+    preset_vals = urllib.parse.parse_qs(query_str).get("preset")
+    preset_id = (preset_vals[0] or "").strip() if preset_vals else ""
+    if not preset_id:
+        return None
+    encoded_shard = urllib.parse.quote(shard_key, safe="/")
+    return f"https://catalog.wb.ru/catalog/{encoded_shard}/v2/catalog", preset_id
 
 
 def _enrich_product_urls(router: BasketRouter, product: WBProduct, lang: str = "ru") -> WBProduct:
@@ -174,13 +193,19 @@ class WBClient:
         currency: str = "rub",
         lang: str = "ru",
         proxy: Optional[str] = None,
+        proxies: Optional[Union[str, Path, Sequence[str], ProxyPool]] = None,
         proxy_change_url: Optional[str] = None,
         mobileproxy_key: Optional[str] = None,
+        proxy_min_interval: Optional[float] = None,
+        proxy_cooldown: float = 60.0,
+        direct_min_interval: float = 1.0,
         cookies: Optional[str] = None,
         wbaas_token: Optional[str] = None,
+        user_agent: Optional[str] = None,
         timeout: float = 12.0,
         max_retries: int = 3,
         force_ipv4: bool = True,
+        impersonate: str = "auto",
         tracker_db: Optional[Union[str, Path]] = None,
         auto_sync_upstreams: bool = False,
         transport: Optional[SyncWBTransport] = None,
@@ -192,12 +217,18 @@ class WBClient:
         resolved_change_url = resolve_proxy_change_url(proxy_change_url, mobileproxy_key)
         self.transport = transport or SyncWBTransport(
             proxy=proxy,
+            proxies=proxies,
             proxy_change_url=resolved_change_url,
+            proxy_min_interval=proxy_min_interval,
+            proxy_cooldown=proxy_cooldown,
+            direct_min_interval=direct_min_interval,
             cookies=cookies,
             wbaas_token=wbaas_token,
+            user_agent=user_agent,
             timeout=timeout,
             max_retries=max_retries,
             force_ipv4=force_ipv4,
+            impersonate=impersonate,
         )
         self.tracker = WBPriceTracker(tracker_db) if tracker_db else None
         self.wallet = WBWalletCalculator(transport=self.transport)
@@ -208,6 +239,31 @@ class WBClient:
                 self.sync_upstreams()
             except Exception as exc:
                 logger.warning(f"Auto upstream route sync skipped: {exc}")
+
+    @classmethod
+    def from_config(cls, config: WBConfig, **overrides: Any) -> "WBClient":
+        """Construct a :class:`WBClient` from a :class:`WBConfig` instance."""
+        kwargs: Dict[str, Any] = {
+            "dest": config.dest,
+            "currency": config.currency,
+            "lang": config.lang,
+            "proxy": config.proxy,
+            "proxies": config.proxies or None,
+            "proxy_change_url": config.proxy_change_url,
+            "mobileproxy_key": config.mobileproxy_key,
+            "proxy_min_interval": config.proxy_min_interval,
+            "proxy_cooldown": config.proxy_cooldown,
+            "direct_min_interval": config.direct_min_interval,
+            "impersonate": config.impersonate,
+            "cookies": config.cookies,
+            "wbaas_token": config.wbaas_token,
+            "user_agent": config.user_agent,
+            "timeout": config.timeout,
+            "force_ipv4": config.force_ipv4,
+            "tracker_db": config.tracker_db,
+        }
+        kwargs.update(overrides)
+        return cls(**kwargs)
 
     def __enter__(self) -> "WBClient":
         return self
@@ -511,15 +567,36 @@ class WBClient:
         enrich_cdn: bool,
         with_feedbacks: bool,
     ) -> List[WBProduct]:
-        """Paginate through a search or seller catalog endpoint with deduplication."""
+        """Paginate through a search or seller catalog endpoint with preset redirect & deduplication."""
         self._ensure_upstreams()
         results: List[WBProduct] = []
         seen: set[int] = set()
+        active_endpoints = endpoints
+        active_params = dict(base_params)
 
         for page in range(1, max(1, max_pages) + 1):
-            params = {**base_params, "page": page}
-            payload = self._get_json_with_fallbacks(endpoints, params=params)
+            params = {**active_params, "page": page}
+            payload = self._get_json_with_fallbacks(active_endpoints, params=params)
             raw_items = _extract_products_list(payload)
+            if not raw_items:
+                redirect = _resolve_preset_redirect(payload)
+                if redirect is not None:
+                    catalog_url, preset_id = redirect
+                    active_endpoints = (catalog_url,)
+                    active_params = {
+                        "appType": active_params.get("appType", 1),
+                        "curr": active_params.get("curr", self.currency),
+                        "dest": active_params.get("dest", self.dest),
+                        "lang": active_params.get("lang", self.lang),
+                        "preset": preset_id,
+                        "sort": active_params.get("sort", "popular"),
+                        "spp": active_params.get("spp", 30),
+                    }
+                    payload = self._get_json_with_fallbacks(
+                        active_endpoints,
+                        params={**active_params, "page": page},
+                    )
+                    raw_items = _extract_products_list(payload)
             if not raw_items:
                 break
 
@@ -556,7 +633,7 @@ class WBClient:
         page: int = 1,
         sort: str = "popular",
     ) -> List[WBProduct]:
-        """Fetch a single search result page with enriched CDN/wallet metadata."""
+        """Fetch a single search result page (with preset catalog redirect fallback)."""
         self._ensure_upstreams()
         params = {
             "appType": 1,
@@ -571,6 +648,22 @@ class WBClient:
         }
         payload = self._get_json_with_fallbacks(SEARCH_ENDPOINTS, params=params)
         raw_items = _extract_products_list(payload)
+        if not raw_items:
+            redirect = _resolve_preset_redirect(payload)
+            if redirect is not None:
+                catalog_url, preset_id = redirect
+                cat_params = {
+                    "appType": 1,
+                    "curr": self.currency,
+                    "dest": self.dest,
+                    "lang": self.lang,
+                    "preset": preset_id,
+                    "sort": sort,
+                    "spp": 30,
+                    "page": page,
+                }
+                payload = self._get_json_with_fallbacks((catalog_url,), params=cat_params)
+                raw_items = _extract_products_list(payload)
         items: List[WBProduct] = []
         for raw in raw_items:
             prod = _enrich_product_urls(self.router, WBProduct.model_validate(raw), lang=self.lang)
@@ -702,7 +795,7 @@ class WBClient:
 
 
 class AsyncWBClient:
-    """Asynchronous high-throughput Wildberries SDK client."""
+    """Asynchronous high-throughput Wildberries SDK client with full search, catalog, and wallet parity."""
 
     def __init__(
         self,
@@ -711,13 +804,19 @@ class AsyncWBClient:
         currency: str = "rub",
         lang: str = "ru",
         proxy: Optional[str] = None,
+        proxies: Optional[Union[str, Path, Sequence[str], ProxyPool]] = None,
         proxy_change_url: Optional[str] = None,
         mobileproxy_key: Optional[str] = None,
+        proxy_min_interval: Optional[float] = None,
+        proxy_cooldown: float = 60.0,
+        direct_min_interval: float = 1.0,
         cookies: Optional[str] = None,
         wbaas_token: Optional[str] = None,
+        user_agent: Optional[str] = None,
         timeout: float = 12.0,
         max_retries: int = 3,
         force_ipv4: bool = True,
+        impersonate: str = "auto",
         concurrency: int = 16,
         tracker_db: Optional[Union[str, Path]] = None,
         transport: Optional[AsyncWBTransport] = None,
@@ -729,18 +828,56 @@ class AsyncWBClient:
         resolved_change_url = resolve_proxy_change_url(proxy_change_url, mobileproxy_key)
         self.transport = transport or AsyncWBTransport(
             proxy=proxy,
+            proxies=proxies,
             proxy_change_url=resolved_change_url,
+            proxy_min_interval=proxy_min_interval,
+            proxy_cooldown=proxy_cooldown,
+            direct_min_interval=direct_min_interval,
             cookies=cookies,
             wbaas_token=wbaas_token,
+            user_agent=user_agent,
             timeout=timeout,
             max_retries=max_retries,
             force_ipv4=force_ipv4,
+            impersonate=impersonate,
         )
-        self._sem = asyncio.Semaphore(max(1, int(concurrency)))
+        self._concurrency = max(1, int(concurrency))
+        self._sem_instance: Optional[asyncio.Semaphore] = None
         self.tracker = WBPriceTracker(tracker_db) if tracker_db else None
         self.wallet = WBWalletCalculator(transport=self.transport)
         self._tracker_db_path = str(tracker_db) if tracker_db else "wb_prices.db"
         self._upstreams_synced = False
+
+    @property
+    def _sem(self) -> asyncio.Semaphore:
+        if self._sem_instance is None:
+            self._sem_instance = asyncio.Semaphore(self._concurrency)
+        return self._sem_instance
+
+    @classmethod
+    def from_config(cls, config: WBConfig, **overrides: Any) -> "AsyncWBClient":
+        """Construct an :class:`AsyncWBClient` from a :class:`WBConfig` instance."""
+        kwargs: Dict[str, Any] = {
+            "dest": config.dest,
+            "currency": config.currency,
+            "lang": config.lang,
+            "proxy": config.proxy,
+            "proxies": config.proxies or None,
+            "proxy_change_url": config.proxy_change_url,
+            "mobileproxy_key": config.mobileproxy_key,
+            "proxy_min_interval": config.proxy_min_interval,
+            "proxy_cooldown": config.proxy_cooldown,
+            "direct_min_interval": config.direct_min_interval,
+            "impersonate": config.impersonate,
+            "cookies": config.cookies,
+            "wbaas_token": config.wbaas_token,
+            "user_agent": config.user_agent,
+            "timeout": config.timeout,
+            "force_ipv4": config.force_ipv4,
+            "tracker_db": config.tracker_db,
+        }
+        kwargs.update(overrides)
+        return cls(**kwargs)
 
     async def __aenter__(self) -> "AsyncWBClient":
         return self
@@ -750,6 +887,12 @@ class AsyncWBClient:
 
     async def close(self) -> None:
         await self.transport.close()
+
+    async def ping(self) -> Dict[str, Any]:
+        """Asynchronously check live CDN reachability and ProxyPool health."""
+        if hasattr(self.transport, "ping"):
+            return await self.transport.ping(UPSTREAMS_URL)
+        return {"ok": False, "error": "Transport does not implement ping()"}
 
     async def sync_upstreams(self) -> int:
         payload = await self.transport.get_json(UPSTREAMS_URL)
@@ -772,6 +915,15 @@ class AsyncWBClient:
             product = WBProduct.model_validate(data)
             return _enrich_product_urls(self.router, product, lang=self.lang)
 
+    async def get_price_history(self, nm_id: int) -> List[Dict[str, Any]]:
+        url = self.router.price_history_url(nm_id)
+        try:
+            async with self._sem:
+                data = await self.transport.get_json(url)
+            return data if isinstance(data, list) else []
+        except WBNotFoundError:
+            return []
+
     async def get_feedbacks(self, root_id: int, *, version: int = 1) -> Optional[FeedbackInfo]:
         primary = calculate_feedback_shard(root_id)
         for shard in (primary, 2 if primary == 1 else 1):
@@ -787,17 +939,94 @@ class AsyncWBClient:
                     continue
         return None
 
+    async def _get_json_with_fallbacks(
+        self,
+        urls: Sequence[str],
+        params: Dict[str, Any],
+    ) -> Any:
+        last_err: Optional[Exception] = None
+        for url in urls:
+            try:
+                async with self._sem:
+                    return await self.transport.get_json(url, params=params)
+            except WBAntiBotError as exc:
+                last_err = exc
+                if "__internal" in url:
+                    raise
+            except (WBNetworkError, WBNotFoundError) as exc:
+                last_err = exc
+                continue
+        if last_err is not None:
+            raise last_err
+        raise WBNetworkError("No endpoints available")
+
+    async def get_card_details(self, nm_ids: Union[int, Sequence[int]]) -> List[WBProduct]:
+        ids = [nm_ids] if isinstance(nm_ids, int) else list(nm_ids)
+        if not ids:
+            return []
+        params = {
+            "appType": 1,
+            "curr": self.currency,
+            "dest": self.dest,
+            "spp": 30,
+            "nm": ";".join(str(i) for i in ids),
+        }
+        payload = await self._get_json_with_fallbacks(CARD_DETAIL_ENDPOINTS, params=params)
+        raw_items = _extract_products_list(payload)
+        products = [_enrich_product_urls(self.router, WBProduct.model_validate(r), lang=self.lang) for r in raw_items]
+        if self.tracker and products:
+            self.tracker.track_products(products)
+        return products
+
+    async def _attach_wallet_price(self, product: WBProduct) -> WBProduct:
+        if product.price <= 0:
+            return product
+        try:
+            res = await self.wallet.calculate_async(product.price)
+            if res.applied:
+                product.wallet_price = res.wallet_price
+                product.wallet_discount_pct = res.discount_pct
+        except Exception:
+            pass
+        return product
+
+    async def wallet_price(self, price: float, *, use_club: bool = False) -> WalletPriceResult:
+        """Asynchronously calculate discounted price with WB Wallet (`WB Кошелёк` / `ВБ Клуб`)."""
+        return await self.wallet.calculate_async(price, use_club=use_club)
+
     async def get_product(
         self,
         url_or_id: Union[str, int],
         *,
+        enrich_cdn: bool = True,
         with_feedbacks: bool = True,
+        with_price_history: bool = False,
     ) -> WBProduct:
         nm_id = extract_nm_id(url_or_id)
-        product = await self.get_card_cdn(nm_id)
+        product: Optional[WBProduct] = None
+        try:
+            details = await self.get_card_details([nm_id])
+            if details:
+                product = details[0]
+        except (WBAntiBotError, WBNetworkError):
+            pass
+
+        if enrich_cdn or product is None:
+            cdn_product = await self.get_card_cdn(nm_id)
+            if product is None:
+                product = cdn_product
+            else:
+                product = _merge_cdn_into_product(self.router, product, cdn_product.model_dump(), lang=self.lang)
+
         if with_feedbacks and product.root > 0:
             fb = await self.get_feedbacks(product.root)
             _apply_feedback_to_product(product, fb)
+        if with_price_history:
+            product.price_history = await self.get_price_history(nm_id)
+
+        await self._attach_wallet_price(product)
+        if self.tracker and product.price > 0:
+            self.tracker.track_products([product])
         return product
 
     async def gather_cards(
@@ -814,6 +1043,233 @@ class AsyncWBClient:
         if self.tracker and products:
             self.tracker.track_products(products)
         return products
+
+    async def _paginate_catalog(
+        self,
+        endpoints: Sequence[str],
+        base_params: Dict[str, Any],
+        *,
+        max_pages: int,
+        limit: int,
+        enrich_cdn: bool,
+        with_feedbacks: bool,
+    ) -> List[WBProduct]:
+        await self._ensure_upstreams()
+        results: List[WBProduct] = []
+        seen: set[int] = set()
+        active_endpoints = endpoints
+        active_params = dict(base_params)
+
+        for page in range(1, max(1, max_pages) + 1):
+            params = {**active_params, "page": page}
+            payload = await self._get_json_with_fallbacks(active_endpoints, params=params)
+            raw_items = _extract_products_list(payload)
+            if not raw_items:
+                redirect = _resolve_preset_redirect(payload)
+                if redirect is not None:
+                    catalog_url, preset_id = redirect
+                    active_endpoints = (catalog_url,)
+                    active_params = {
+                        "appType": active_params.get("appType", 1),
+                        "curr": active_params.get("curr", self.currency),
+                        "dest": active_params.get("dest", self.dest),
+                        "lang": active_params.get("lang", self.lang),
+                        "preset": preset_id,
+                        "sort": active_params.get("sort", "popular"),
+                        "spp": active_params.get("spp", 30),
+                    }
+                    payload = await self._get_json_with_fallbacks(
+                        active_endpoints,
+                        params={**active_params, "page": page},
+                    )
+                    raw_items = _extract_products_list(payload)
+            if not raw_items:
+                break
+
+            added_on_page = 0
+            for raw in raw_items:
+                prod = _enrich_product_urls(self.router, WBProduct.model_validate(raw), lang=self.lang)
+                if prod.id in seen:
+                    continue
+                seen.add(prod.id)
+                if enrich_cdn:
+                    try:
+                        cdn = await self.get_card_cdn(prod.id)
+                        _merge_cdn_into_product(self.router, prod, cdn.model_dump(), lang=self.lang)
+                    except Exception:
+                        pass
+                if with_feedbacks and prod.root > 0:
+                    _apply_feedback_to_product(prod, await self.get_feedbacks(prod.root))
+                await self._attach_wallet_price(prod)
+                results.append(prod)
+                added_on_page += 1
+                if len(results) >= limit:
+                    break
+            if len(results) >= limit or added_on_page == 0:
+                break
+
+        if self.tracker and results:
+            self.tracker.track_products(results)
+        return results
+
+    async def fetch_search_page(
+        self,
+        query: str,
+        *,
+        page: int = 1,
+        sort: str = "popular",
+    ) -> List[WBProduct]:
+        await self._ensure_upstreams()
+        params = {
+            "appType": 1,
+            "curr": self.currency,
+            "dest": self.dest,
+            "lang": self.lang,
+            "query": query,
+            "resultset": "catalog",
+            "sort": sort,
+            "spp": 30,
+            "page": page,
+        }
+        payload = await self._get_json_with_fallbacks(SEARCH_ENDPOINTS, params=params)
+        raw_items = _extract_products_list(payload)
+        if not raw_items:
+            redirect = _resolve_preset_redirect(payload)
+            if redirect is not None:
+                catalog_url, preset_id = redirect
+                cat_params = {
+                    "appType": 1,
+                    "curr": self.currency,
+                    "dest": self.dest,
+                    "lang": self.lang,
+                    "preset": preset_id,
+                    "sort": sort,
+                    "spp": 30,
+                    "page": page,
+                }
+                payload = await self._get_json_with_fallbacks((catalog_url,), params=cat_params)
+                raw_items = _extract_products_list(payload)
+        items: List[WBProduct] = []
+        for raw in raw_items:
+            prod = _enrich_product_urls(self.router, WBProduct.model_validate(raw), lang=self.lang)
+            await self._attach_wallet_price(prod)
+            items.append(prod)
+        return items
+
+    async def search(
+        self,
+        query: str,
+        *,
+        max_pages: int = 3,
+        limit: int = 100,
+        sort: str = "popular",
+        enrich_cdn: bool = False,
+        with_feedbacks: bool = False,
+    ) -> List[WBProduct]:
+        """Asynchronously search Wildberries catalog by keyword query."""
+        params = {
+            "appType": 1,
+            "curr": self.currency,
+            "dest": self.dest,
+            "lang": self.lang,
+            "query": query,
+            "resultset": "catalog",
+            "sort": sort,
+            "spp": 30,
+        }
+        return await self._paginate_catalog(
+            SEARCH_ENDPOINTS,
+            params,
+            max_pages=max_pages,
+            limit=limit,
+            enrich_cdn=enrich_cdn,
+            with_feedbacks=with_feedbacks,
+        )
+
+    async def resolve_seller_id(self, url_or_id: Union[str, int]) -> int:
+        seller = extract_seller_id(url_or_id)
+        if seller is not None:
+            return seller
+        nm_id = extract_nm_id(url_or_id)
+        cdn = await self.get_card_cdn(nm_id)
+        if cdn.supplier_id > 0:
+            return cdn.supplier_id
+        details = await self.get_card_details([nm_id])
+        if details and details[0].supplier_id > 0:
+            return details[0].supplier_id
+        raise WBValidationError(f"Could not determine supplier_id for {url_or_id!r}")
+
+    async def get_seller_catalog(
+        self,
+        url_or_seller_id: Union[str, int],
+        *,
+        max_pages: int = 10,
+        limit: int = 1000,
+        sort: str = "popular",
+        enrich_cdn: bool = False,
+        with_feedbacks: bool = True,
+    ) -> List[WBProduct]:
+        """Asynchronously parse products belonging to a Wildberries seller."""
+        supplier_id = await self.resolve_seller_id(url_or_seller_id)
+        params = {
+            "appType": 1,
+            "curr": self.currency,
+            "dest": self.dest,
+            "supplier": supplier_id,
+            "sort": sort,
+            "spp": 30,
+        }
+        return await self._paginate_catalog(
+            SELLER_CATALOG_ENDPOINTS,
+            params,
+            max_pages=max_pages,
+            limit=limit,
+            enrich_cdn=enrich_cdn,
+            with_feedbacks=with_feedbacks,
+        )
+
+    async def scrape_targets(
+        self,
+        targets: Sequence[str],
+        *,
+        max_pages: int = 2,
+        limit_per_target: int = 100,
+        enrich_cdn: bool = True,
+        with_feedbacks: bool = True,
+    ) -> List[WBProduct]:
+        """Asynchronously dispatch mixed list of WB product URLs, nm_id, seller links, or queries."""
+        seen_ids: set[int] = set()
+        collected: List[WBProduct] = []
+
+        for raw_target in targets:
+            target = raw_target.strip()
+            if not target:
+                continue
+            kind, value = classify_target(target)
+            if kind == "product":
+                batch = [await self.get_product(int(value), enrich_cdn=enrich_cdn, with_feedbacks=with_feedbacks)]
+            elif kind == "seller":
+                batch = await self.get_seller_catalog(
+                    int(value),
+                    max_pages=max_pages,
+                    limit=limit_per_target,
+                    enrich_cdn=enrich_cdn,
+                    with_feedbacks=with_feedbacks,
+                )
+            else:
+                batch = await self.search(
+                    value,
+                    max_pages=max_pages,
+                    limit=limit_per_target,
+                    enrich_cdn=enrich_cdn,
+                    with_feedbacks=with_feedbacks,
+                )
+
+            for item in batch:
+                if item.id not in seen_ids:
+                    seen_ids.add(item.id)
+                    collected.append(item)
+        return collected
 
 
 class ParseWB:
@@ -832,12 +1288,24 @@ class ParseWB:
         output_path: str = "wb_data.csv",
         *,
         proxy: Optional[str] = None,
+        proxies: Optional[Union[str, Path, Sequence[str], ProxyPool]] = None,
+        proxy_change_url: Optional[str] = None,
+        mobileproxy_key: Optional[str] = None,
+        impersonate: str = "auto",
         cookies: Optional[str] = None,
         wbaas_token: Optional[str] = None,
     ) -> None:
         self.url = url
         self.output_path = output_path
-        self.client = WBClient(proxy=proxy, cookies=cookies, wbaas_token=wbaas_token)
+        self.client = WBClient(
+            proxy=proxy,
+            proxies=proxies,
+            proxy_change_url=proxy_change_url,
+            mobileproxy_key=mobileproxy_key,
+            impersonate=impersonate,
+            cookies=cookies,
+            wbaas_token=wbaas_token,
+        )
         self.seller_id: Optional[int] = None
 
     def parse(self) -> List[WBProduct]:

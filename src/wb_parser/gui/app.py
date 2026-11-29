@@ -20,7 +20,7 @@ import threading
 import webbrowser
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 try:
     from tkinter import filedialog
@@ -47,10 +47,16 @@ from wb_parser.config import (
     TELEGRAM_CHANNEL_URL,
     resolve_proxy_change_url,
 )
-from wb_parser.exceptions import WBAntiBotError
+from wb_parser.exceptions import WBAntiBotError, WBRateLimitError
 from wb_parser.export import rank_results_to_excel, reviews_to_excel, to_csv, to_excel, to_json
 from wb_parser.http import CURL_CFFI_AVAILABLE
 from wb_parser.models import WBProduct
+from wb_parser.proxy_pool import (
+    has_masked_proxy_password,
+    mask_proxy_url,
+    normalize_proxy_url,
+    parse_proxy_list,
+)
 from wb_parser.rank import RankResult, WBRankTracker
 from wb_parser.reviews import ReviewSummary, SmartReviewAnalyzer
 from wb_parser.telegram import TelegramNotifier, WBTelegramBot
@@ -80,6 +86,58 @@ def _resolve_asset(filename: str) -> Optional[Path]:
     return None
 
 
+def resolve_gui_proxy_context(
+    proxy_string: str = "",
+    proxies_text: str = "",
+    proxy_change_url: str = "",
+) -> Dict[str, Any]:
+    """Validate and normalize GUI proxy fields into client-ready arguments."""
+    raw_single = (proxy_string or "").strip()
+    raw_pool = (proxies_text or "").strip()
+    if raw_single and has_masked_proxy_password(raw_single):
+        raise ValueError("Пароль одиночного прокси замаскирован ('***'). Введите реальный пароль.")
+    if raw_pool and has_masked_proxy_password(raw_pool):
+        raise ValueError("В списке пула прокси найден замаскированный пароль ('***'). Введите реальные данные.")
+
+    pool_list = parse_proxy_list(raw_pool) if raw_pool else []
+    norm_single = normalize_proxy_url(raw_single) if raw_single else None
+    change_url = resolve_proxy_change_url(proxy_change_url)
+
+    mode = "pool" if pool_list else ("mobile" if (norm_single and change_url) else ("proxy" if norm_single else "direct"))
+    return {
+        "proxy": norm_single,
+        "proxies": pool_list,
+        "proxy_change_url": change_url,
+        "mode": mode,
+        "has_proxy": bool(pool_list or norm_single),
+    }
+
+
+def classify_proxy_error(
+    status_code: int = 0,
+    blocked: bool = False,
+    error: Optional[str] = None,
+) -> Tuple[str, str]:
+    """Return user-friendly diagnostic message & badge color for GUI proxy/CDN ping."""
+    err_low = (error or "").lower()
+    if "замаскирован" in err_low or "masked" in err_low or "***" in err_low:
+        return ("❌ Пароль прокси скрыт ('***') — введите реальный пароль", "#ef4444")
+    if status_code in (403, 439, 498) or blocked:
+        return (
+            f"❌ HTTP {status_code or 498} (WBAAS Anti-Bot) — подключите RU 4G прокси или x-wbaas-token",
+            "#ef4444",
+        )
+    if status_code == 429:
+        return ("⚠️ HTTP 429 (Лимит запросов) — включите ротацию IP или пул прокси", "#f59e0b")
+    if any(tok in err_low for tok in ("407", "proxy authentication", "auth")):
+        return ("❌ HTTP 407: неверный логин или пароль прокси", "#ef4444")
+    if any(tok in err_low for tok in ("timeout", "timed out")):
+        return ("❌ Таймаут соединения через прокси (проверьте IP:PORT и доступность)", "#ef4444")
+    if any(tok in err_low for tok in ("connection refused", "cannot connect", "resolve", "proxy")):
+        return (f"❌ Ошибка сети/прокси: {error}", "#ef4444")
+    return (f"❌ HTTP {status_code} ({error or 'Ошибка подключения'})", "#ef4444")
+
+
 class WBGUIConfig:
     """Persistent GUI settings stored in `storage/gui_config.json`."""
 
@@ -104,6 +162,7 @@ class WBGUIConfig:
         self.enrich_cdn: bool = True
         self.continuous_monitor: bool = False
         self.proxy_string: str = ""
+        self.proxies_text: str = ""
         self.proxy_change_url: str = ""
         self.cookies: str = ""
         self.wbaas_token: str = ""
@@ -287,10 +346,10 @@ class WBGUIApp:
             text_color="#c084fc",
         ).pack(side="left", padx=(0 if self.header_logo else 20, 8), pady=14)
 
-        tls_label = "Chrome TLS (curl_cffi)" if CURL_CFFI_AVAILABLE else "Standard HTTP/2"
+        tls_label = "TLS Auto (Chrome/Safari)" if CURL_CFFI_AVAILABLE else "Standard HTTP/2"
         ctk.CTkLabel(
             header,
-            text=f"v{__version__} • {tls_label} • basket-01..65+",
+            text=f"v{__version__} • ProxyPool • {tls_label} • basket-01..65+",
             font=ctk.CTkFont(size=11),
             text_color="#cbd5e1",
             fg_color="#312e81",
@@ -834,6 +893,20 @@ class WBGUIApp:
         self.entry_proxy = ctk.CTkEntry(prx_row, placeholder_text="http://user:pass@ip:port или socks5://...", width=420)
         self.entry_proxy.pack(side="left", padx=6)
 
+        pool_row = ctk.CTkFrame(frame, fg_color="transparent")
+        pool_row.pack(fill="x", padx=16, pady=6)
+        ctk.CTkLabel(
+            pool_row,
+            text="Пул прокси (ProxyPool,\nдо 6 форматов по строке):",
+            width=200,
+            anchor="nw",
+            justify="left",
+        ).pack(side="left", pady=(4, 0))
+        self.txt_proxies = ctk.CTkTextbox(
+            pool_row, height=72, width=420, font=ctk.CTkFont(family="Consolas", size=12)
+        )
+        self.txt_proxies.pack(side="left", padx=6)
+
         # Rotation URL / key
         rot_row = ctk.CTkFrame(frame, fg_color="transparent")
         rot_row.pack(fill="x", padx=16, pady=6)
@@ -977,6 +1050,9 @@ class WBGUIApp:
         if cfg.dest_name in DEST_CODES:
             self.opt_dest.set(cfg.dest_name)
         self.entry_proxy.insert(0, cfg.proxy_string)
+        self.txt_proxies.delete("1.0", "end")
+        if cfg.proxies_text:
+            self.txt_proxies.insert("1.0", cfg.proxies_text)
         self.entry_proxy_rotate.insert(0, cfg.proxy_change_url)
         self.entry_cookies.insert(0, cfg.cookies)
         self.entry_wbaas.insert(0, cfg.wbaas_token)
@@ -1016,6 +1092,7 @@ class WBGUIApp:
         cfg.continuous_monitor = bool(self.var_continuous.get())
         cfg.dest_name = self.opt_dest.get()
         cfg.proxy_string = self.entry_proxy.get().strip()
+        cfg.proxies_text = self.txt_proxies.get("1.0", "end").strip()
         cfg.proxy_change_url = self.entry_proxy_rotate.get().strip()
         cfg.cookies = self.entry_cookies.get().strip()
         cfg.wbaas_token = self.entry_wbaas.get().strip()
@@ -1166,16 +1243,8 @@ class WBGUIApp:
         self.status_queue.put(("● ОСТАНОВКА...", "#f59e0b", "#451a03"))
 
     def _worker_loop(self, cfg: WBGUIConfig) -> None:
-        dest = DEST_CODES.get(cfg.dest_name, DEFAULT_DEST)
         try:
-            with WBClient(
-                dest=dest,
-                proxy=cfg.proxy_string or None,
-                proxy_change_url=resolve_proxy_change_url(cfg.proxy_change_url),
-                cookies=cfg.cookies or None,
-                wbaas_token=cfg.wbaas_token or None,
-                tracker_db=str(_get_base_dir() / "storage" / "wb_prices.db"),
-            ) as client:
+            with self._build_client_from_cfg(cfg) as client:
                 try:
                     routes = client.sync_upstreams()
                     self._log(f"Синхронизировано {routes} живых CDN-баскетов с cdn.wbbasket.ru")
@@ -1233,14 +1302,21 @@ class WBGUIApp:
                                 if notifier and notifier.send_product(item):
                                     self.stats_tg += 1
                         self._log(f"Цикл завершён: получено {len(filtered)}, новых в ленте: {new_count}.")
-                    except WBAntiBotError as exc:
-                        self._log(f"[WBAAS 498/403] {exc}")
+                    except (WBAntiBotError, WBRateLimitError) as exc:
+                        self._log(f"[WBAAS/Limit Protection] {exc}")
+                        has_proxy = bool(cfg.proxy_string.strip() or cfg.proxies_text.strip() or cfg.proxy_change_url.strip())
+                        cooldown = 12.0 if has_proxy else 45.0
+                        if cfg.continuous_monitor:
+                            self._log(f"Пауза охлаждения {int(cooldown)} сек...")
+                            self.stop_event.wait(cooldown)
                     except Exception as exc:
                         self._log(f"[Ошибка цикла] {exc}")
 
                     if not cfg.continuous_monitor:
                         break
-                    self.stop_event.wait(max(5, cfg.interval_sec))
+                    has_proxy = bool(cfg.proxy_string.strip() or cfg.proxies_text.strip() or cfg.proxy_change_url.strip())
+                    min_wait = 5 if has_proxy else 15
+                    self.stop_event.wait(max(min_wait, cfg.interval_sec))
         finally:
             self.is_running = False
             self.root.after(0, lambda: self.btn_start.configure(state="normal"))
@@ -1248,10 +1324,12 @@ class WBGUIApp:
             self.status_queue.put(("● ГОТОВ К РАБОТЕ", "#22c55e", "#064e3b"))
 
     def _build_client_from_cfg(self, cfg: WBGUIConfig) -> WBClient:
+        ctx = resolve_gui_proxy_context(cfg.proxy_string, cfg.proxies_text, cfg.proxy_change_url)
         return WBClient(
             dest=DEST_CODES.get(cfg.dest_name, DEFAULT_DEST),
-            proxy=cfg.proxy_string or None,
-            proxy_change_url=resolve_proxy_change_url(cfg.proxy_change_url),
+            proxy=ctx["proxy"],
+            proxies=ctx["proxies"] or None,
+            proxy_change_url=ctx["proxy_change_url"],
             cookies=cfg.cookies or None,
             wbaas_token=cfg.wbaas_token or None,
             tracker_db=str(_get_base_dir() / "storage" / "wb_prices.db"),
@@ -1454,21 +1532,45 @@ class WBGUIApp:
 
     def _test_proxy_connectivity(self) -> None:
         cfg = self._save_ui_to_config()
+        try:
+            resolve_gui_proxy_context(cfg.proxy_string, cfg.proxies_text, cfg.proxy_change_url)
+        except ValueError as exc:
+            msg, color = classify_proxy_error(error=str(exc))
+            self.lbl_proxy_status.configure(text=msg, text_color=color)
+            self._log(f"[Proxy] {msg}")
+            return
+
         self.lbl_proxy_status.configure(text="⏳ Проверка...", text_color="#facc15")
 
         def run_check() -> None:
-            with WBClient(proxy=cfg.proxy_string or None) as c:
-                res = c.ping()
-                w = c.wallet.fetch_settings()
-            if res["ok"]:
-                msg = (
-                    f"✅ OK • {res['latency_ms']} мс ({res['tls']}) • "
-                    f"WB Кошелёк: {w.wallet_discount_pct}% / Клуб: {w.club_discount_pct}% (до {w.max_price} ₽)"
-                )
-                color = "#22c55e"
-            else:
-                msg = f"❌ Ошибка: {res.get('error', res['status_code'])}"
-                color = "#ef4444"
+            try:
+                with self._build_client_from_cfg(cfg) as c:
+                    res = c.ping()
+                    wallet_info = ""
+                    if res.get("ok"):
+                        try:
+                            w = c.wallet.fetch_settings()
+                            wallet_info = f" • WB Кошелёк: {w.wallet_discount_pct}% / Клуб: {w.club_discount_pct}% (до {w.max_price} ₽)"
+                        except Exception:
+                            wallet_info = ""
+                if res.get("ok"):
+                    pool_info = (
+                        f" | пул {res['pool_healthy']}/{res['pool_total']}"
+                        if res.get("pool_total")
+                        else ""
+                    )
+                    msg = f"✅ OK • {res['latency_ms']} мс ({res.get('tls', 'http')}{pool_info}){wallet_info}"
+                    color = "#22c55e"
+                else:
+                    msg, color = classify_proxy_error(
+                        status_code=int(res.get("status_code") or 0),
+                        blocked=bool(res.get("blocked")),
+                        error=res.get("error"),
+                    )
+                    if res.get("tls"):
+                        msg = f"{msg} • {res['tls']}"
+            except Exception as exc:
+                msg, color = classify_proxy_error(error=str(exc))
             self.root.after(0, lambda: self.lbl_proxy_status.configure(text=msg, text_color=color))
 
         threading.Thread(target=run_check, daemon=True).start()
@@ -1478,9 +1580,16 @@ class WBGUIApp:
         if not cfg.tg_token or not cfg.tg_chat_id:
             self._log("[!] Заполните Bot Token и Chat ID во вкладке Telegram.")
             return
-        notifier = TelegramNotifier(cfg.tg_token, cfg.tg_chat_id, proxy=cfg.tg_proxy or None)
-        ok = notifier.send_message("✅ <b>WB SDK Pro</b>: подключение Telegram настроено успешно!")
-        self._log("Тест Telegram: отправлено успешно!" if ok else "[!] Ошибка отправки в Telegram.")
+
+        def worker() -> None:
+            try:
+                notifier = TelegramNotifier(cfg.tg_token, cfg.tg_chat_id, proxy=cfg.tg_proxy or None)
+                ok = notifier.send_message("✅ <b>WB SDK Pro</b>: подключение Telegram настроено успешно!")
+                self._log("Тест Telegram: отправлено успешно!" if ok else "[!] Ошибка отправки в Telegram.")
+            except Exception as exc:
+                self._log(f"[!] Ошибка проверки Telegram: {exc}")
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _upload_excel_tg(self, filename: str, writer: Any, caption: str, empty_msg: str) -> None:
         cfg = self._save_ui_to_config()
@@ -1580,10 +1689,19 @@ class WBGUIApp:
             self._log("[!] Укажите Telegram Bot Token для запуска интерактивного бота.")
             return
 
+        try:
+            ctx = resolve_gui_proxy_context(cfg.proxy_string, cfg.proxies_text, cfg.proxy_change_url)
+        except ValueError as exc:
+            self._log(f"[!] {exc}")
+            return
+
         bot = WBTelegramBot(
             bot_token=cfg.tg_token,
-            proxy=cfg.proxy_string or None,
-            proxy_change_url=resolve_proxy_change_url(cfg.proxy_change_url),
+            proxy=ctx["proxy"],
+            proxies=ctx["proxies"] or None,
+            proxy_change_url=ctx["proxy_change_url"],
+            cookies=cfg.cookies or None,
+            wbaas_token=cfg.wbaas_token or None,
             tg_proxy=cfg.tg_proxy or None,
             channel_id=cfg.tg_chat_id or None,
             dest=DEST_CODES.get(cfg.dest_name, DEFAULT_DEST),
