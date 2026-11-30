@@ -3,22 +3,22 @@
 </p>
 <h1 align="center">WB SDK Pro (`wb-sdk-pro`)</h1>
 <p align="center">
-  <b>Универсальный комплекс Wildberries: Sync/Async SDK + Интерактивный Telegram-бот (`WBTelegramBot`) + Автономный Windows .exe GUI + CDN-роутер + WB Кошелёк + Трекер позиций + Умные отзывы + Бесплатный/Платный AI (`g4f` / Ollama / OpenAI / DeepSeek / OpenRouter) + 13 команд CLI + 9 инструментов MCP</b>
+  <b>Универсальный комплекс Wildberries: Sync/Async SDK + Интерактивный Telegram-бот (`WBTelegramBot`) + Автономный Windows .exe GUI + CDN-роутер + WB Кошелёк + Трекер позиций + Умные отзывы + Бесплатный/Платный AI (`g4f` / Ollama / OpenAI / DeepSeek / OpenRouter) + 14 команд CLI + 9 инструментов MCP</b>
 </p>
 
-[![Релиз](https://img.shields.io/badge/релиз-v2.6.2-7c3aed.svg?style=flat&logo=github)](https://github.com/eminsk/wildberries_parser/releases/tag/v2.6.2)
+[![Релиз](https://img.shields.io/badge/релиз-v2.6.3-7c3aed.svg?style=flat&logo=github)](https://github.com/eminsk/wildberries_parser/releases/tag/v2.6.3)
 [![Документация](https://img.shields.io/badge/документация-RU_%2F_EN-7c3aed.svg?style=flat)](https://eminsk.github.io/wb-sdk-pro.html)
 [![Бесплатный тест прокси 3 часа](https://img.shields.io/badge/Прокси_без_VPN-Тест_3_часа_бесплатно-00C853?style=flat&logo=cloudflare&logoColor=white)](https://mobileproxy.rent/user.html?free&p=279117)
 [![PyPI](https://img.shields.io/pypi/v/wb-sdk-pro.svg?style=flat&logo=pypi&color=blue)](https://pypi.org/project/wb-sdk-pro/)
 [![Python](https://img.shields.io/badge/python-3.8%20--%203.16+%20%7C%20PyPy%20%7C%20No--GIL-3776AB.svg?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![uv](https://img.shields.io/badge/uv-package%20manager-DE5FE9.svg?style=flat)](https://github.com/astral-sh/uv)
-[![Тесты](https://img.shields.io/badge/pytest-54%20passed%20%C3%97%2018%20runtimes-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/wildberries_parser/tree/master/tests)
+[![Тесты](https://img.shields.io/badge/pytest-59%20passed%20%C3%97%2018%20runtimes-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/wildberries_parser/tree/master/tests)
 [![Desktop GUI](https://img.shields.io/badge/Desktop%20GUI-Windows%20.exe%20%7C%207%20Вкладок%20%7C%20CustomTkinter-blueviolet.svg?style=flat)](https://github.com/eminsk/wildberries_parser#desktop-gui)
 [![MCP](https://img.shields.io/badge/MCP-9%20инструментов%20JSON--RPC%202.0-00C853.svg?style=flat)](https://github.com/eminsk/wildberries_parser#mcp-server-for-ai-agents)
 [![Telegram Канал](https://img.shields.io/badge/Telegram_Канал-@avito__sdk__pro-26A5E4?style=flat&logo=telegram&logoColor=white)](https://t.me/avito_sdk_pro)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat)](https://opensource.org/licenses/MIT)
 
-> **Единая 4-в-1 архитектура для Wildberries (`wb-sdk-pro` / `import wb_parser`):** объединяет `wildberries_parser` (с обратной совместимостью `ParseWB`, `Item`, `Items`, `Feedback`), `wb_rank`, `wb_smart_review` и гибридный AI-движок **`testg4f`** в потокобезопасный Sync/Async Python SDK, **интерактивного Telegram-бота (`WBTelegramBot`)**, CLI на 13 подкоманд (`wb-parser` / `wb-sdk`), нативный MCP-сервер (`wb-mcp`, 9 инструментов), 7-вкладочный Desktop GUI на `CustomTkinter` (`wb-gui`), **автономный Windows `.exe` (`WBSDK_Pro.exe`)** и Debian/Ubuntu APT PPA.
+> **Единая 4-в-1 архитектура для Wildberries (`wb-sdk-pro` / `import wb_parser`):** объединяет `wildberries_parser` (с обратной совместимостью `ParseWB`, `Item`, `Items`, `Feedback`), `wb_rank`, `wb_smart_review` и гибридный AI-движок **`testg4f`** в потокобезопасный Sync/Async Python SDK, **интерактивного Telegram-бота (`WBTelegramBot`)**, CLI на 14 подкоманд (`wb-parser` / `wb-sdk`), нативный MCP-сервер (`wb-mcp`, 9 инструментов), 7-вкладочный Desktop GUI на `CustomTkinter` (`wb-gui`), **автономный Windows `.exe` (`WBSDK_Pro.exe`)** и Debian/Ubuntu APT PPA.
 
 > ### 🤝 Сообщество, мобильные прокси и поддержка
 > - 🌐 **Ошибка 498 (WBAAS) / 429 на поиске и каталогах?** Возьмите [бесплатный тест мобильного прокси на 3 часа](https://mobileproxy.rent/user.html?free&p=279117) ([личный кабинет MobileProxy](https://mobileproxy.rent/?p=279117) — работает в РФ без VPN).
@@ -84,7 +84,7 @@
 ### PyPI (`uv` / `pip`)
 
 ```bash
-# Базовый SDK, 13 команд CLI (wb-parser / wb-sdk) и 9-инструментный MCP-сервер (wb-mcp)
+# Базовый SDK, 14 команд CLI (wb-parser / wb-sdk) и 9-инструментный MCP-сервер (wb-mcp)
 uv add wb-sdk-pro
 
 # Мгновенный запуск GUI через uvx (требуется опция [gui])
@@ -283,7 +283,7 @@ uv run python run_gui.py
 
 ---
 
-## 💻 Команды CLI (`wb-parser` / `wb-sdk` — 13 подкоманд)
+## 💻 Команды CLI (`wb-parser` / `wb-sdk` — 14 подкоманд)
 
 ```bash
 # 1. Проверка CDN-корзин и текущих ставок WB Кошелька / ВБ Клуба
@@ -331,6 +331,9 @@ uv run wb-parser gui
 uv run wb-parser bot --tg-token "123:AAF..." --mobileproxy-key "KEY" --tg-proxy "socks5://127.0.0.1:1080"
 # или автономный скрипт:
 uv run python run_telegram_bot.py
+
+# 14. Захват cookies / x_wbaas_token / User-Agent через Chrome/Edge ([browser])
+uv run wb-parser cookies -o storage/own_cookies.json
 ```
 
 ---
@@ -367,7 +370,7 @@ uv run python run_telegram_bot.py
 uv run pytest
 ```
 
-**49 тестов** подтверждены на всех версиях Python в GitHub Actions на **Linux, Windows и macOS** (CPython 3.8–3.16, Free-Threaded 3.13t–3.16t, PyPy 3.8–3.12): `ProxyPool` (6 форматов, failover), `x-wbaas-token` UA alignment, `preset` редирект, async `WBWalletCalculator`/`AsyncWBClient`, SQLite Windows cleanup, интерактивный `WBTelegramBot` (`/proxies`, `/tg_proxy`), 9 инструментов MCP, 13 команд CLI и потокобезопасность без GIL.
+**59 тестов** подтверждены на всех версиях Python в GitHub Actions на **Linux, Windows и macOS** (CPython 3.8–3.16, Free-Threaded 3.13t–3.16t, PyPy 3.8–3.12): `ProxyPool` (6 форматов, failover), `Safari iOS` / `Chrome` TLS, `x-wbaas-token` / `own_cookies.json` + `[browser]` захват сессии, `preset` редирект, async `WBWalletCalculator`/`AsyncWBClient`, SQLite Windows cleanup, интерактивный `WBTelegramBot` (`/proxies`, `/tg_proxy`), 9 инструментов MCP, 14 команд CLI и потокобезопасность без GIL.
 
 ---
 

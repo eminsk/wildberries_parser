@@ -12,6 +12,7 @@ import pytest
 
 from wb_parser import (
     AsyncWBClient,
+    MobileProxySpace,
     ProxyPool,
     WBAntiBotError,
     WBClient,
@@ -25,11 +26,23 @@ from wb_parser import (
     WBWalletCalculator,
     extract_wbaas_user_agent,
     has_masked_proxy_password,
+    is_safari_impersonate,
+    load_own_cookies_bundle,
     normalize_proxy_url,
     parse_proxy_list,
+    save_own_cookies_bundle,
 )
+from wb_parser.browser import _browser_proxy_context
 from wb_parser.cli import main as cli_main
-from wb_parser.gui.app import WBGUIConfig, classify_proxy_error, resolve_gui_proxy_context
+from wb_parser.client import SEARCH_ENDPOINTS, _resolve_preset_redirect_urls
+from wb_parser.gui.app import (
+    WBGUIConfig,
+    _parse_int,
+    _split_rank_pair_line,
+    classify_proxy_error,
+    compute_gui_url_pause,
+    resolve_gui_proxy_context,
+)
 from wb_parser.http import AsyncWBTransport, HttpResponse, SyncWBTransport
 from wb_parser.mcp_server import WBMCPServer
 from wb_parser.proxy_pool import DEFAULT_IMPERSONATE_POOL
@@ -67,9 +80,10 @@ class TestWBProxyAndWbaasAlignment:
 
 
 class TestWBTransportResilience:
-    def test_direct_ip_caps_retries_and_avoids_safari180(self) -> None:
-        assert "safari180_ios" not in DEFAULT_IMPERSONATE_POOL
-        assert DEFAULT_IMPERSONATE_POOL == ("chrome136", "chrome131", "chrome124", "safari184_ios")
+    def test_direct_ip_caps_retries_and_uses_safari_first(self) -> None:
+        assert is_safari_impersonate(DEFAULT_IMPERSONATE_POOL[0])
+        assert "safari184_ios" in DEFAULT_IMPERSONATE_POOL
+        assert "chrome136" in DEFAULT_IMPERSONATE_POOL
 
         tr = SyncWBTransport(max_retries=5, direct_min_interval=0.0, impersonate="auto")
         profiles = []
@@ -227,3 +241,202 @@ class TestWBBotCLIMCPGUI:
         msg, color = classify_proxy_error(status_code=498, blocked=True)
         assert "498" in msg and color == "#ef4444"
         assert WBGUIConfig().proxies_text == ""
+
+
+class TestAvitoSDKParityAndWBVerification:
+    def test_safari_ios_clean_headers_and_own_cookies_bundle(self) -> None:
+        with patch("wb_parser.http.CURL_CFFI_AVAILABLE", True):
+            tr = SyncWBTransport(direct_min_interval=0.0)
+            try:
+                assert is_safari_impersonate(tr.impersonate)
+                hdrs = tr.build_headers()
+                assert "User-Agent" not in hdrs
+                assert "Accept-Language" not in hdrs
+                assert "Origin" not in hdrs
+                assert hdrs["Referer"] == "https://www.wildberries.ru/"
+            finally:
+                tr.close()
+
+        chrome_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36"
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_path = Path(tmp) / "own_cookies.json"
+            save_own_cookies_bundle(
+                bundle_path,
+                cookies="x_wbaas_token=tok123; _wbauid=999",
+                user_agent=chrome_ua,
+            )
+            c_dict, loaded_ua, fp, wbaas = load_own_cookies_bundle(bundle_path)
+            assert c_dict["_wbauid"] == "999"
+            assert wbaas == "tok123"
+            assert loaded_ua == chrome_ua
+            assert fp is not None and fp.get("impersonate") == "chrome136"
+
+            with WBClient(
+                cookies=c_dict,
+                wbaas_token=wbaas,
+                user_agent=loaded_ua,
+                fingerprint=fp,
+                direct_min_interval=0.0,
+            ) as client:
+                assert client.transport.impersonate == "chrome136"
+                req_hdrs = client.transport.build_headers()
+                assert req_hdrs["User-Agent"] == chrome_ua
+                assert req_hdrs["x-wbaas-token"] == "tok123"
+                assert "136" in req_hdrs.get("sec-ch-ua", "")
+
+    def test_curl77_recovery_and_double_asterisk_mask(self) -> None:
+        assert has_masked_proxy_password("http://user:**@203.0.113.5:8080") is True
+        tr = SyncWBTransport(max_retries=2, direct_min_interval=0.0)
+        calls = []
+
+        class _FakeResp:
+            status_code = 200
+            text = '{"ok": true}'
+            content = b'{"ok": true}'
+            headers = {"content-type": "application/json"}
+
+        fake_session = MagicMock()
+
+        def fake_get(*args, **kwargs):
+            calls.append(kwargs.get("verify"))
+            if len(calls) == 1:
+                raise RuntimeError("curl: (77) error setting certificate verify locations")
+            return _FakeResp()
+
+        fake_session.get.side_effect = fake_get
+        with patch.object(tr, "_get_or_create_client", return_value=("cffi", fake_session)):
+            data = tr.get_json("https://cdn.wbbasket.ru/api/v3/upstreams")
+        assert data == {"ok": True}
+        assert len(calls) == 2
+        assert tr.verify is False
+        tr.close()
+
+    def test_browser_proxy_context_mobileproxy_and_search_rank_helpers(self) -> None:
+        with _browser_proxy_context("203.0.113.40:8080:myuser:mypass") as local_proxy:
+            assert local_proxy is not None and local_proxy.startswith("http://127.0.0.1:")
+
+        url = MobileProxySpace("abc-key-77").change_url or ""
+        assert "proxy_key=abc-key-77" in url and "changeip.mobileproxy.space" in url
+        assert MobileProxySpace.build_change_url("abc-key-77") == url
+
+        assert "https://search.wb.ru/exactmatch/ru/common/v4/search" not in SEARCH_ENDPOINTS
+        preset_urls, preset_id = _resolve_preset_redirect_urls(
+            {"shardKey": "men/shoes", "query": "preset=100500"}
+        ) or ((), "")
+        assert preset_id == "100500"
+        assert preset_urls[0].startswith("https://www.wildberries.ru/__internal/catalog/")
+        assert preset_urls[1].startswith("https://catalog.wb.ru/catalog/")
+
+        assert _split_rank_pair_line("141217830 : кроссовки sb dunk") == ("141217830", "кроссовки sb dunk")
+        assert _split_rank_pair_line("141217830 кроссовки sb dunk - белые") == (
+            "141217830",
+            "кроссовки sb dunk - белые",
+        )
+        assert _split_rank_pair_line("https://www.wildberries.ru/catalog/141217830/detail.aspx : кеды") == (
+            "https://www.wildberries.ru/catalog/141217830/detail.aspx",
+            "кеды",
+        )
+        assert _parse_int("bad", 3) == 3
+        assert compute_gui_url_pause(1, total_targets=2, has_proxy=False) >= 1.0
+
+        with WBClient(direct_min_interval=0.0) as client:
+            with patch.object(
+                client.transport,
+                "ping",
+                side_effect=[
+                    {"ok": True, "status_code": 200, "blocked": False, "latency_ms": 12.0, "tls": "curl_cffi"},
+                    {"ok": False, "status_code": 498, "blocked": True, "latency_ms": 40.0, "error": "WBAAS"},
+                ],
+            ):
+                ping_res = client.ping(probe_search=True)
+        assert ping_res["ok"] is True
+        assert ping_res["search_ok"] is False
+        assert ping_res["search_status_code"] == 498
+        assert ping_res["search_blocked"] is True
+
+    def test_gui_rank_error_surfacing_and_cookies_bundle_loading(self) -> None:
+        from wb_parser.gui.app import WBGUIApp
+
+        with pytest.raises(SystemExit) as se:
+            cli_main(["cookies", "--help"])
+        assert se.value.code == 0
+
+        chrome_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36"
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            save_own_cookies_bundle(
+                base / "storage" / "own_cookies.json",
+                cookies="x_wbaas_token=tok_bundle; _wbauid=777",
+                user_agent=chrome_ua,
+                fingerprint={"impersonate": "chrome136"},
+            )
+            cfg = WBGUIConfig()
+            cfg.rank_pairs = ["141217830 : кроссовки sb dunk"]
+            cfg.rank_pages = 2
+
+            fake_app = WBGUIApp.__new__(WBGUIApp)
+            fake_app._save_ui_to_config = lambda: cfg
+            fake_app.btn_rank_check = MagicMock()
+            fake_app.opt_rank_sort = MagicMock()
+            fake_app.opt_rank_sort.get.return_value = "popular"
+            fake_app.rank_scroll = MagicMock()
+            fake_app.rank_scroll.winfo_children.return_value = []
+            logged = []
+            rendered_statuses = []
+            scheduled_callbacks = []
+
+            fake_app._log = lambda msg: logged.append(msg)
+            fake_app._render_rank_status = lambda title, hint="", detail="", **kw: rendered_statuses.append(
+                (title, hint, detail, kw)
+            )
+            fake_app.root = MagicMock()
+            fake_app.root.after.side_effect = lambda _delay, fn: scheduled_callbacks.append(fn)
+
+            with patch("wb_parser.gui.app._get_base_dir", return_value=base):
+                built = WBGUIApp._build_client_from_cfg(fake_app, cfg)
+                try:
+                    assert built.transport.wbaas_token == "tok_bundle"
+                    assert built.transport.user_agent == chrome_ua
+                    assert built.transport.impersonate == "chrome136"
+                finally:
+                    built.close()
+
+                class _ImmediateThread:
+                    def __init__(self, target=None, daemon=None):
+                        self._target = target
+
+                    def start(self):
+                        if self._target:
+                            self._target()
+
+                with patch.object(
+                    WBRankTracker,
+                    "check_batch",
+                    side_effect=WBAntiBotError("HTTP 498 wbaas", status_code=498),
+                ), patch("wb_parser.gui.app.threading.Thread", _ImmediateThread):
+                    WBGUIApp._run_rank_check(fake_app)
+
+            for cb in scheduled_callbacks:
+                cb()
+
+            assert any("498/403" in title for title, _, _, _ in rendered_statuses)
+            assert any("WBAAS" in line for line in logged)
+            fake_app.btn_rank_check.configure.assert_any_call(state="normal")
+
+    def test_wb_browser_block_detection_and_clean_get_headers(self) -> None:
+        from wb_parser.browser import _decode_wbaas_meta, _is_wb_page_blocked
+
+        assert _is_wb_page_blocked('<html><script src="wbaas.js"></script><div>Кроссовки Nike...</div></html>', 350) is False
+        assert _is_wb_page_blocked('<html data-req-uuid="abc" data-req-ip="1.2.3.4"><head></head></html>', 0) is True
+
+        b64_meta = base64.b64encode(b'100|37.214.33.123|Mozilla/5.0|1796254068|reusable|2|{"hash":"abc123"}').decode()
+        meta = _decode_wbaas_meta(f"1.1000.id.{b64_meta}.sig")
+        assert meta["ip"] == "37.214.33.123"
+        assert meta["has_hash"] is True
+
+        tr = SyncWBTransport(user_agent="Mozilla/5.0 Chrome/136.0.0.0", direct_min_interval=0.0)
+        hdrs = tr.build_headers(url="https://www.wildberries.ru/__internal/u-search/exactmatch/ru/common/v18/search")
+        assert "Origin" not in hdrs
+        assert hdrs["sec-fetch-site"] == "same-origin"
+        assert hdrs["sec-fetch-mode"] == "cors"
+        tr.close()

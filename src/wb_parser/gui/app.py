@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 import logging
 import queue
+import random
+import re
 import sys
 import threading
 import webbrowser
@@ -39,6 +41,11 @@ from wb_parser.ai import (
     quick_scan_ai_providers,
     test_ai_provider,
 )
+from wb_parser.browser import (
+    harvest_wb_session,
+    is_browser_available,
+    is_session_capture_available,
+)
 from wb_parser.client import WBClient, filter_products
 from wb_parser.config import (
     DEFAULT_DEST,
@@ -52,6 +59,7 @@ from wb_parser.config import (
     TELEGRAM_CHANNEL_URL,
     resolve_proxy_change_url,
 )
+from wb_parser.cookies import load_own_cookies_bundle, save_own_cookies_bundle
 from wb_parser.exceptions import WBAntiBotError, WBRateLimitError
 from wb_parser.export import rank_results_to_excel, reviews_to_excel, to_csv, to_excel, to_json
 from wb_parser.http import CURL_CFFI_AVAILABLE
@@ -118,18 +126,80 @@ def resolve_gui_proxy_context(
     }
 
 
+def _parse_int(raw: Any, default: int, *, minimum: int = 1) -> int:
+    """Safely parse integer GUI entry values with bounds clamping."""
+    try:
+        val = int(str(raw).strip())
+        return max(minimum, val)
+    except (TypeError, ValueError):
+        return max(minimum, default)
+
+
+def _split_rank_pair_line(line: str) -> Optional[Tuple[str, str]]:
+    """Split `<nm_id_or_url> : <keyword>` or `<nm_id_or_url> <keyword>` cleanly."""
+    text = (line or "").strip()
+    if not text:
+        return None
+    for sep in (" : ", "|", "\t", ";"):
+        if sep in text:
+            left, right = text.split(sep, 1)
+            if left.strip() and right.strip():
+                return left.strip(), right.strip()
+    for dash_sep in (" — ", " - "):
+        if dash_sep in text:
+            left, right = text.split(dash_sep, 1)
+            l_clean, r_clean = left.strip(), right.strip()
+            if r_clean and (l_clean.isdigit() or l_clean.startswith(("http://", "https://"))):
+                return l_clean, r_clean
+    scheme_pos = text.find("://")
+    search_from = scheme_pos + 3 if scheme_pos != -1 else 0
+    sep = text.find(":", search_from)
+    if sep != -1:
+        left_clean, right_clean = text[:sep].strip(), text[sep + 1 :].strip()
+        if left_clean and right_clean:
+            return left_clean, right_clean
+    match = re.match(r"^\s*(https?://\S+|\d+)\s+(.+?)\s*$", text)
+    if match:
+        return match.group(1).strip(), match.group(2).strip()
+    return None
+
+
+def compute_gui_url_pause(
+    target_idx: int,
+    *,
+    total_targets: int = 1,
+    has_proxy: bool = False,
+) -> float:
+    """Compute gentle randomized delay between consecutive GUI targets to avoid burst throttling."""
+    if total_targets <= 1 or target_idx >= total_targets:
+        return 0.0
+    if has_proxy:
+        return round(random.uniform(0.4, 1.1), 2)
+    return round(random.uniform(1.2, 2.6), 2)
+
+
 def classify_proxy_error(
     status_code: int = 0,
     blocked: bool = False,
     error: Optional[str] = None,
+    *,
+    has_proxy: bool = False,
+    has_wbaas: bool = False,
 ) -> Tuple[str, str]:
     """Return user-friendly diagnostic message & badge color for GUI proxy/CDN ping."""
     err_low = (error or "").lower()
-    if "замаскирован" in err_low or "masked" in err_low or "***" in err_low:
+    if "замаскирован" in err_low or "masked" in err_low or "***" in err_low or "**" in err_low:
         return ("❌ Пароль прокси скрыт ('***') — введите реальный пароль", "#ef4444")
+    if "curl: (77)" in err_low or "cafile" in err_low or "certificate verify failed" in err_low:
+        return ("❌ Ошибка SSL-сертификата Windows (curl 77) — проверьте curl_cffi / сертификаты", "#ef4444")
     if status_code in (403, 439, 498) or blocked:
+        hint = (
+            "обновите Cookies / x-wbaas-token через браузер или смените RU IP"
+            if (has_proxy or has_wbaas)
+            else "подключите RU 4G прокси или x-wbaas-token"
+        )
         return (
-            f"❌ HTTP {status_code or 498} (WBAAS Anti-Bot) — подключите RU 4G прокси или x-wbaas-token",
+            f"❌ HTTP {status_code or 498} (WBAAS Anti-Bot) — {hint}",
             "#ef4444",
         )
     if status_code == 429:
@@ -171,6 +241,7 @@ class WBGUIConfig:
         self.proxy_change_url: str = ""
         self.cookies: str = ""
         self.wbaas_token: str = ""
+        self.user_agent: str = ""
         self.tg_token: str = ""
         self.tg_chat_id: str = ""
         self.tg_proxy: str = ""
@@ -180,6 +251,7 @@ class WBGUIConfig:
             "339182812 : кеды мужские",
         ]
         self.rank_pages: int = 3
+        self.rank_sort: str = "popular"
         self.review_target: str = "141217830"
         self.review_only_color: bool = True
         self.review_ai_mode: str = "auto"
@@ -351,7 +423,9 @@ class WBGUIApp:
             text_color="#c084fc",
         ).pack(side="left", padx=(0 if self.header_logo else 20, 8), pady=14)
 
-        tls_label = "TLS Auto (Chrome/Safari)" if CURL_CFFI_AVAILABLE else "Standard HTTP/2"
+        tls_label = "Safari iOS / Chrome TLS (curl_cffi)" if CURL_CFFI_AVAILABLE else "Standard HTTP/2"
+        if is_session_capture_available():
+            tls_label += " + Browser"
         ctk.CTkLabel(
             header,
             text=f"v{__version__} • ProxyPool • {tls_label} • basket-01..65+",
@@ -952,20 +1026,57 @@ class WBGUIApp:
         self.entry_wbaas = ctk.CTkEntry(tok_row, placeholder_text="Токен из браузера (если требуется WBAAS)", width=420)
         self.entry_wbaas.pack(side="left", padx=6)
 
+        ua_row = ctk.CTkFrame(frame, fg_color="transparent")
+        ua_row.pack(fill="x", padx=16, pady=6)
+        ctk.CTkLabel(ua_row, text="User-Agent (опц.):", width=200, anchor="w").pack(side="left")
+        self.entry_ua = ctk.CTkEntry(
+            ua_row, placeholder_text="Заполняется автоматически при захвате сессии браузера", width=420
+        )
+        self.entry_ua.pack(side="left", padx=6)
+
         btn_row = ctk.CTkFrame(frame, fg_color="transparent")
         btn_row.pack(fill="x", padx=16, pady=(16, 8))
 
         ctk.CTkButton(
             btn_row,
-            text="🔌 Проверить CDN и прокси (Ping + Upstreams)",
-            width=300,
+            text="🔌 Проверить CDN и поиск (Ping)",
+            width=250,
             fg_color="#0284c7",
             hover_color="#0369a1",
             command=self._test_proxy_connectivity,
         ).pack(side="left")
 
-        self.lbl_proxy_status = ctk.CTkLabel(btn_row, text="", text_color="#cbd5e1", font=ctk.CTkFont(size=12))
-        self.lbl_proxy_status.pack(side="left", padx=14)
+        self.btn_capture_cookies = ctk.CTkButton(
+            btn_row,
+            text="🍪 Захватить Cookies / WBAAS (Chrome)",
+            width=265,
+            fg_color="#7c3aed",
+            hover_color="#6d28d9",
+            command=self._capture_cookies_browser,
+        )
+        self.btn_capture_cookies.pack(side="left", padx=(10, 0))
+
+        ctk.CTkButton(
+            btn_row,
+            text="🧹 Очистить сессию",
+            width=155,
+            fg_color="#334155",
+            hover_color="#475569",
+            command=self._clear_session_credentials,
+        ).pack(side="left", padx=(10, 0))
+
+        status_row = ctk.CTkFrame(frame, fg_color="transparent")
+        status_row.pack(fill="x", padx=16, pady=(2, 8))
+        self.lbl_proxy_status = ctk.CTkLabel(
+            status_row,
+            text="",
+            text_color="#cbd5e1",
+            font=ctk.CTkFont(size=12),
+            anchor="w",
+            justify="left",
+            wraplength=920,
+        )
+        self.lbl_proxy_status.pack(fill="x", anchor="w")
 
     def _build_tg_tab(self) -> None:
         frame = ctk.CTkFrame(self.tab_tg, fg_color="#0f172a", corner_radius=8)
@@ -1079,6 +1190,7 @@ class WBGUIApp:
         self.entry_proxy_rotate.insert(0, cfg.proxy_change_url)
         self.entry_cookies.insert(0, cfg.cookies)
         self.entry_wbaas.insert(0, cfg.wbaas_token)
+        self.entry_ua.insert(0, cfg.user_agent)
         self.entry_tg_token.insert(0, cfg.tg_token)
         self.entry_tg_chat.insert(0, cfg.tg_chat_id)
         self.entry_tg_proxy.insert(0, cfg.tg_proxy)
@@ -1087,6 +1199,8 @@ class WBGUIApp:
         self.txt_rank_pairs.delete("1.0", "end")
         self.txt_rank_pairs.insert("1.0", "\n".join(cfg.rank_pairs))
         self.entry_rank_pages.insert(0, str(cfg.rank_pages))
+        if cfg.rank_sort in ("popular", "pricedown", "priceup", "rate", "newly"):
+            self.opt_rank_sort.set(cfg.rank_sort)
         self.entry_review_target.insert(0, cfg.review_target)
         self.var_review_color.set(cfg.review_only_color)
         mode_label = self._ai_mode_by_code.get(cfg.review_ai_mode, "Авто (Ключ → Free → Оффлайн)")
@@ -1115,9 +1229,9 @@ class WBGUIApp:
         cfg.min_rating = self.entry_min_rating.get().strip()
         cfg.white_keywords = self.entry_white.get().strip()
         cfg.black_keywords = self.entry_black.get().strip()
-        cfg.max_pages = int(self.entry_pages.get().strip() or 3)
-        cfg.limit = int(self.entry_limit.get().strip() or 100)
-        cfg.interval_sec = int(self.entry_interval.get().strip() or 60)
+        cfg.max_pages = _parse_int(self.entry_pages.get(), 3, minimum=1)
+        cfg.limit = _parse_int(self.entry_limit.get(), 100, minimum=1)
+        cfg.interval_sec = _parse_int(self.entry_interval.get(), 60, minimum=5)
         cfg.with_feedbacks = bool(self.var_feedbacks.get())
         cfg.enrich_cdn = bool(self.var_cdn.get())
         cfg.continuous_monitor = bool(self.var_continuous.get())
@@ -1127,13 +1241,15 @@ class WBGUIApp:
         cfg.proxy_change_url = self.entry_proxy_rotate.get().strip()
         cfg.cookies = self.entry_cookies.get().strip()
         cfg.wbaas_token = self.entry_wbaas.get().strip()
+        cfg.user_agent = self.entry_ua.get().strip()
         cfg.tg_token = self.entry_tg_token.get().strip()
         cfg.tg_chat_id = self.entry_tg_chat.get().strip()
         cfg.tg_proxy = self.entry_tg_proxy.get().strip()
         cfg.tg_notify = bool(self.var_tg_notify.get())
         raw_ranks = self.txt_rank_pairs.get("1.0", "end").splitlines()
         cfg.rank_pairs = [line.strip() for line in raw_ranks if line.strip()]
-        cfg.rank_pages = int(self.entry_rank_pages.get().strip() or 3)
+        cfg.rank_pages = _parse_int(self.entry_rank_pages.get(), 3, minimum=1)
+        cfg.rank_sort = self.opt_rank_sort.get()
         cfg.review_target = self.entry_review_target.get().strip()
         cfg.review_only_color = bool(self.var_review_color.get())
         cfg.review_ai_mode = self._ai_mode_labels.get(self.opt_review_ai_mode.get(), "auto")
@@ -1291,14 +1407,10 @@ class WBGUIApp:
                 while not self.stop_event.is_set():
                     self.stats_checks += 1
                     self._log(f"Запуск #{self.stats_checks}: обработка {len(cfg.targets)} целей...")
+                    has_proxy = bool(
+                        cfg.proxy_string.strip() or cfg.proxies_text.strip() or cfg.proxy_change_url.strip()
+                    )
                     try:
-                        raw = client.scrape_targets(
-                            cfg.targets,
-                            max_pages=cfg.max_pages,
-                            limit_per_target=cfg.limit,
-                            enrich_cdn=cfg.enrich_cdn,
-                            with_feedbacks=cfg.with_feedbacks,
-                        )
                         min_p = int(cfg.min_price) if cfg.min_price.isdigit() else 0
                         max_p = int(cfg.max_price) if cfg.max_price.isdigit() else 999_999_999
                         min_d = int(cfg.min_discount) if cfg.min_discount.isdigit() else 0
@@ -1310,32 +1422,47 @@ class WBGUIApp:
                         whites = [x.strip() for x in cfg.white_keywords.split(",") if x.strip()]
                         blacks = [x.strip() for x in cfg.black_keywords.split(",") if x.strip()]
 
-                        filtered = filter_products(
-                            raw,
-                            min_price=min_p,
-                            max_price=max_p,
-                            min_discount=min_d,
-                            min_rating=min_r,
-                            white_keywords=whites,
-                            black_keywords=blacks,
-                        )
-
+                        total_filtered = 0
                         new_count = 0
-                        for item in filtered:
-                            if item.id not in self.seen_ids:
-                                self.seen_ids.add(item.id)
-                                self.discovered_items.append(item)
-                                self.stats_found += 1
-                                if item.discount > 0 or item.price_drop:
-                                    self.stats_discounts += 1
-                                self.item_queue.put(item)
-                                new_count += 1
-                                if notifier and notifier.send_product(item):
-                                    self.stats_tg += 1
-                        self._log(f"Цикл завершён: получено {len(filtered)}, новых в ленте: {new_count}.")
+                        total_targets = len(cfg.targets)
+                        for idx, tgt in enumerate(cfg.targets, start=1):
+                            if self.stop_event.is_set():
+                                break
+                            raw = client.scrape_targets(
+                                [tgt],
+                                max_pages=cfg.max_pages,
+                                limit_per_target=cfg.limit,
+                                enrich_cdn=cfg.enrich_cdn,
+                                with_feedbacks=cfg.with_feedbacks,
+                            )
+                            filtered = filter_products(
+                                raw,
+                                min_price=min_p,
+                                max_price=max_p,
+                                min_discount=min_d,
+                                min_rating=min_r,
+                                white_keywords=whites,
+                                black_keywords=blacks,
+                            )
+                            total_filtered += len(filtered)
+                            for item in filtered:
+                                if item.id not in self.seen_ids:
+                                    self.seen_ids.add(item.id)
+                                    self.discovered_items.append(item)
+                                    self.stats_found += 1
+                                    if item.discount > 0 or item.price_drop:
+                                        self.stats_discounts += 1
+                                    self.item_queue.put(item)
+                                    new_count += 1
+                                    if notifier and notifier.send_product(item):
+                                        self.stats_tg += 1
+                            pause = compute_gui_url_pause(idx, total_targets=total_targets, has_proxy=has_proxy)
+                            if pause > 0:
+                                self.stop_event.wait(pause)
+
+                        self._log(f"Цикл завершён: получено {total_filtered}, новых в ленте: {new_count}.")
                     except (WBAntiBotError, WBRateLimitError) as exc:
                         self._log(f"[WBAAS/Limit Protection] {exc}")
-                        has_proxy = bool(cfg.proxy_string.strip() or cfg.proxies_text.strip() or cfg.proxy_change_url.strip())
                         cooldown = 12.0 if has_proxy else 45.0
                         if cfg.continuous_monitor:
                             self._log(f"Пауза охлаждения {int(cooldown)} сек...")
@@ -1345,7 +1472,6 @@ class WBGUIApp:
 
                     if not cfg.continuous_monitor:
                         break
-                    has_proxy = bool(cfg.proxy_string.strip() or cfg.proxies_text.strip() or cfg.proxy_change_url.strip())
                     min_wait = 5 if has_proxy else 15
                     self.stop_event.wait(max(min_wait, cfg.interval_sec))
         finally:
@@ -1356,41 +1482,157 @@ class WBGUIApp:
 
     def _build_client_from_cfg(self, cfg: WBGUIConfig) -> WBClient:
         ctx = resolve_gui_proxy_context(cfg.proxy_string, cfg.proxies_text, cfg.proxy_change_url)
+        bundle_cookies, bundle_ua, bundle_fp, bundle_wbaas = load_own_cookies_bundle(
+            _get_base_dir() / "storage" / "own_cookies.json"
+        )
+        manual_cookies = cfg.cookies.strip()
+        manual_wbaas = cfg.wbaas_token.strip()
+        manual_ua = cfg.user_agent.strip()
+
+        cookies_arg: Any = manual_cookies or bundle_cookies or None
+        wbaas_arg = manual_wbaas or (None if manual_cookies else bundle_wbaas)
+        ua_arg = manual_ua or (None if manual_cookies else bundle_ua)
+        fp_arg = None if (manual_cookies or manual_ua) else bundle_fp
+
         return WBClient(
             dest=DEST_CODES.get(cfg.dest_name, DEFAULT_DEST),
             proxy=ctx["proxy"],
             proxies=ctx["proxies"] or None,
             proxy_change_url=ctx["proxy_change_url"],
-            cookies=cfg.cookies or None,
-            wbaas_token=cfg.wbaas_token or None,
+            cookies=cookies_arg,
+            wbaas_token=wbaas_arg,
+            user_agent=ua_arg,
+            fingerprint=fp_arg,
             tracker_db=str(_get_base_dir() / "storage" / "wb_prices.db"),
         )
 
+    def _render_rank_status(
+        self,
+        title: str,
+        hint: str = "",
+        detail: str = "",
+        *,
+        color: str = "#cbd5e1",
+        bg: str = "#1e293b",
+    ) -> None:
+        for child in self.rank_scroll.winfo_children():
+            child.destroy()
+        card = ctk.CTkFrame(self.rank_scroll, fg_color=bg, corner_radius=8)
+        card.pack(fill="x", padx=8, pady=10)
+        ctk.CTkLabel(
+            card,
+            text=title,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=color,
+            anchor="w",
+            justify="left",
+            wraplength=680,
+        ).pack(fill="x", padx=14, pady=(12, 4))
+        if hint:
+            ctk.CTkLabel(
+                card,
+                text=hint,
+                font=ctk.CTkFont(size=12),
+                text_color="#e2e8f0",
+                anchor="w",
+                justify="left",
+                wraplength=680,
+            ).pack(fill="x", padx=14, pady=(0, 6))
+        if detail:
+            ctk.CTkLabel(
+                card,
+                text=detail[:420],
+                font=ctk.CTkFont(family="Consolas", size=11),
+                text_color="#94a3b8",
+                anchor="w",
+                justify="left",
+                wraplength=680,
+            ).pack(fill="x", padx=14, pady=(0, 12))
+
     def _run_rank_check(self) -> None:
         cfg = self._save_ui_to_config()
-        pairs: List[tuple[str, str]] = []
+        pairs: List[Tuple[str, str]] = []
         for line in cfg.rank_pairs:
-            if ":" in line:
-                left, right = line.split(":", 1)
-                pairs.append((left.strip(), right.strip()))
+            parsed = _split_rank_pair_line(line)
+            if parsed is not None:
+                pairs.append(parsed)
         if not pairs:
-            self._log("[!] Укажите пары вида `артикул : запрос` во вкладке Позиции.")
+            msg = "Укажите пары вида `141217830 : кроссовки sb dunk` (или URL : запрос)."
+            self._log(f"[!] {msg}")
+            self._render_rank_status(
+                "⚠️ Нет корректных пар артикул : запрос",
+                msg,
+                color="#f59e0b",
+            )
             return
 
         self.btn_rank_check.configure(state="disabled")
         sort_mode = self.opt_rank_sort.get()
+        self._render_rank_status(
+            "⏳ Поиск позиций Wildberries...",
+            f"Пар в очереди: {len(pairs)} • глубина: {cfg.rank_pages} стр. • сорт: {sort_mode}",
+            color="#facc15",
+        )
+        self._log(f"[Rank] Старт проверки {len(pairs)} пар (глубина {cfg.rank_pages} стр., sort={sort_mode})...")
 
         def worker() -> None:
+            has_proxy = bool(cfg.proxy_string.strip() or cfg.proxies_text.strip() or cfg.proxy_change_url.strip())
             try:
                 with self._build_client_from_cfg(cfg) as c:
                     tracker = WBRankTracker(c, db_path=str(_get_base_dir() / "storage" / "wb_prices.db"))
                     res = tracker.check_batch(pairs, max_pages=cfg.rank_pages, sort=sort_mode)
                 self.rank_results = res
-                self.root.after(0, lambda: self._render_rank_results(res))
+                self._log(f"[Rank] Завершено: обработано {len(res)} пар.")
+                self.root.after(0, lambda data=res: self._render_rank_results(data))
             except WBAntiBotError as exc:
-                self._log(f"[Rank WBAAS 498/403] {exc}")
+                err_txt = str(exc)
+                self._log(f"[Rank WBAAS 498/403] {err_txt}")
+                hint = (
+                    "Поиск WB требует подтверждённой сессии WBAAS или RU-IP.\n"
+                    "Откройте вкладку «Прокси и Сессия» → нажмите «🍪 Захватить Cookies / WBAAS (Chrome)» "
+                    "(или подключите RU 4G прокси / MobileProxy) и повторите проверку."
+                )
+                self.root.after(
+                    0,
+                    lambda msg=err_txt, h=hint: self._render_rank_status(
+                        "❌ WBAAS 498/403 — поиск WB временно заблокирован",
+                        h,
+                        detail=msg,
+                        color="#ef4444",
+                        bg="#2a1215",
+                    ),
+                )
+            except WBRateLimitError as exc:
+                err_txt = str(exc)
+                self._log(f"[Rank HTTP 429] {err_txt}")
+                self.root.after(
+                    0,
+                    lambda msg=err_txt: self._render_rank_status(
+                        "⚠️ HTTP 429 — слишком частые запросы поиска WB",
+                        "Уменьшите глубину страниц, включите ProxyPool или смените IP в MobileProxy.",
+                        detail=msg,
+                        color="#f59e0b",
+                        bg="#2b2111",
+                    ),
+                )
             except Exception as exc:
-                self._log(f"[Ошибка Rank] {exc}")
+                err_txt = str(exc)
+                self._log(f"[Ошибка Rank] {err_txt}")
+                hint = (
+                    "Проверьте прокси/сеть во вкладке «Прокси и Сессия» и повторите попытку."
+                    if has_proxy
+                    else "Проверьте подключение к сети или настройте RU прокси / Browser Cookies во вкладке «Прокси и Сессия»."
+                )
+                self.root.after(
+                    0,
+                    lambda msg=err_txt, h=hint: self._render_rank_status(
+                        "❌ Не удалось получить позиции WB",
+                        h,
+                        detail=msg,
+                        color="#ef4444",
+                        bg="#2a1215",
+                    ),
+                )
             finally:
                 self.root.after(0, lambda: self.btn_rank_check.configure(state="normal"))
 
@@ -1560,8 +1802,9 @@ class WBGUIApp:
                     )
                 self.root.after(0, lambda: self._render_review_summary(summary))
             except Exception as exc:
-                self._log(f"[Ошибка Smart Review] {exc}")
-                self.root.after(0, lambda: self.lbl_review_kpi.configure(text=f"❌ Ошибка: {exc}"))
+                err_txt = str(exc)
+                self._log(f"[Ошибка Smart Review] {err_txt}")
+                self.root.after(0, lambda msg=err_txt: self.lbl_review_kpi.configure(text=f"❌ Ошибка: {msg}"))
             finally:
                 self.root.after(0, lambda: self.btn_review_run.configure(state="normal"))
 
@@ -1616,24 +1859,26 @@ class WBGUIApp:
     def _test_proxy_connectivity(self) -> None:
         cfg = self._save_ui_to_config()
         try:
-            resolve_gui_proxy_context(cfg.proxy_string, cfg.proxies_text, cfg.proxy_change_url)
+            ctx = resolve_gui_proxy_context(cfg.proxy_string, cfg.proxies_text, cfg.proxy_change_url)
         except ValueError as exc:
             msg, color = classify_proxy_error(error=str(exc))
             self.lbl_proxy_status.configure(text=msg, text_color=color)
             self._log(f"[Proxy] {msg}")
             return
 
-        self.lbl_proxy_status.configure(text="⏳ Проверка...", text_color="#facc15")
+        has_proxy = bool(ctx["has_proxy"])
+        has_wbaas = bool(cfg.cookies.strip() or cfg.wbaas_token.strip())
+        self.lbl_proxy_status.configure(text="⏳ Проверка CDN и Поиска...", text_color="#facc15")
 
         def run_check() -> None:
             try:
                 with self._build_client_from_cfg(cfg) as c:
-                    res = c.ping()
+                    res = c.ping(probe_search=True)
                     wallet_info = ""
                     if res.get("ok"):
                         try:
                             w = c.wallet.fetch_settings()
-                            wallet_info = f" • WB Кошелёк: {w.wallet_discount_pct}% / Клуб: {w.club_discount_pct}% (до {w.max_price} ₽)"
+                            wallet_info = f" • Кошелёк {w.wallet_discount_pct}%/{w.club_discount_pct}%"
                         except Exception:
                             wallet_info = ""
                 if res.get("ok"):
@@ -1642,21 +1887,164 @@ class WBGUIApp:
                         if res.get("pool_total")
                         else ""
                     )
-                    msg = f"✅ OK • {res['latency_ms']} мс ({res.get('tls', 'http')}{pool_info}){wallet_info}"
-                    color = "#22c55e"
+                    imp_info = res.get("impersonate") or res.get("tls", "http")
+                    if res.get("search_ok"):
+                        msg = f"✅ CDN + Поиск OK • {res['latency_ms']} мс ({imp_info}{pool_info}){wallet_info}"
+                        color = "#22c55e"
+                    else:
+                        s_code = int(res.get("search_status_code") or 0)
+                        if res.get("search_blocked") or s_code in (403, 439, 498):
+                            if res.get("has_wbaas_token") and not has_proxy:
+                                msg = (
+                                    f"✅ CDN OK ({res['latency_ms']} мс, {imp_info}){wallet_info} • "
+                                    f"⚠ Поиск/Rank: WBAAS {s_code or 498} отклонил токен (TLS ≠ Chrome 158; для Поиска нужен RU 4G прокси)"
+                                )
+                            elif res.get("has_wbaas_token") and has_proxy:
+                                msg = (
+                                    f"✅ CDN OK ({res['latency_ms']} мс){wallet_info} • "
+                                    f"⚠ Поиск/Rank: WBAAS {s_code or 498} через прокси (нажмите «🧹 Очистить сессию» или смените IP)"
+                                )
+                            else:
+                                msg = (
+                                    f"✅ CDN OK ({res['latency_ms']} мс, {imp_info}){wallet_info} • "
+                                    f"⚠ Поиск/Rank: WBAAS {s_code or 498} (захватите Cookies или RU прокси)"
+                                )
+                            color = "#f59e0b"
+                        else:
+                            msg = (
+                                f"✅ CDN OK ({res['latency_ms']} мс){wallet_info} • "
+                                f"⚠ Поиск HTTP {s_code}"
+                            )
+                            color = "#f59e0b"
                 else:
                     msg, color = classify_proxy_error(
                         status_code=int(res.get("status_code") or 0),
                         blocked=bool(res.get("blocked")),
                         error=res.get("error"),
+                        has_proxy=has_proxy,
+                        has_wbaas=has_wbaas,
                     )
                     if res.get("tls"):
                         msg = f"{msg} • {res['tls']}"
+                self._log(
+                    f"[Ping] CDN={res.get('status_code')} ({res.get('latency_ms')}ms) | "
+                    f"Search={res.get('search_status_code')} | imp={res.get('impersonate')} | "
+                    f"wbaas={'yes' if res.get('has_wbaas_token') else 'no'} -> {msg}"
+                )
             except Exception as exc:
-                msg, color = classify_proxy_error(error=str(exc))
-            self.root.after(0, lambda: self.lbl_proxy_status.configure(text=msg, text_color=color))
+                msg, color = classify_proxy_error(error=str(exc), has_proxy=has_proxy, has_wbaas=has_wbaas)
+                self._log(f"[Ping Error] {exc}")
+            self.root.after(0, lambda m=msg, clr=color: self.lbl_proxy_status.configure(text=m, text_color=clr))
 
         threading.Thread(target=run_check, daemon=True).start()
+
+    def _capture_cookies_browser(self) -> None:
+        cfg = self._save_ui_to_config()
+        try:
+            ctx = resolve_gui_proxy_context(cfg.proxy_string, cfg.proxies_text, cfg.proxy_change_url)
+        except ValueError as exc:
+            msg, color = classify_proxy_error(error=str(exc))
+            self.lbl_proxy_status.configure(text=msg, text_color=color)
+            return
+
+        proxy_val = ctx["proxy"] or (ctx["proxies"][0] if ctx["proxies"] else None)
+        if not is_session_capture_available():
+            msg = "❌ Установите [browser] extra (`uv sync --extra browser`) или Chrome/Edge"
+            self.lbl_proxy_status.configure(text=msg, text_color="#ef4444")
+            self._log(f"[Browser Session] {msg}")
+            return
+
+        self.btn_capture_cookies.configure(state="disabled")
+        self.lbl_proxy_status.configure(
+            text="⏳ Открывается браузер (пройдите проверку WB, если появится)...",
+            text_color="#facc15",
+        )
+        self._log("[Browser Session] Запуск Chrome/Edge для захвата cookies и x_wbaas_token...")
+
+        def worker() -> None:
+            try:
+                sess = harvest_wb_session(
+                    headless=False,
+                    proxy=proxy_val,
+                    wait_seconds=90,
+                )
+                cookie_str = str(sess.get("cookies") or "")
+                wbaas_tok = str(sess.get("wbaas_token") or "")
+                token_ip = str(sess.get("token_ip") or "")
+                ua_str = str(sess.get("user_agent") or "")
+                imp_str = str(sess.get("impersonate") or "")
+                count = int(sess.get("count") or 0)
+                backend = str(sess.get("backend") or "browser")
+                if not cookie_str:
+                    raise RuntimeError("Браузер закрылся или не передал cookies Wildberries.")
+
+                save_path = _get_base_dir() / "storage" / "own_cookies.json"
+                save_own_cookies_bundle(
+                    save_path,
+                    cookies=cookie_str,
+                    wbaas_token=wbaas_tok or None,
+                    user_agent=ua_str or None,
+                    fingerprint={"impersonate": imp_str} if imp_str else None,
+                )
+
+                def _apply() -> None:
+                    self.entry_cookies.delete(0, "end")
+                    self.entry_cookies.insert(0, cookie_str)
+                    self.entry_wbaas.delete(0, "end")
+                    if wbaas_tok:
+                        self.entry_wbaas.insert(0, wbaas_tok)
+                    self.entry_ua.delete(0, "end")
+                    if ua_str:
+                        self.entry_ua.insert(0, ua_str)
+                    self._save_ui_to_config()
+                    if wbaas_tok:
+                        ip_note = f", IP={token_ip}" if token_ip else ""
+                        self.lbl_proxy_status.configure(
+                            text=f"✅ Захвачено: {count} cookies + WBAAS ({backend}{ip_note}) — жмите Ping",
+                            text_color="#22c55e",
+                        )
+                    else:
+                        self.lbl_proxy_status.configure(
+                            text=f"⚠ Получено {count} cookies, но x_wbaas_token отсутствует (прокрутите поиск в браузере)",
+                            text_color="#f59e0b",
+                        )
+
+                self._log(
+                    f"[Browser Session] Сохранено {count} cookies (wbaas={'yes' if wbaas_tok else 'no'}, "
+                    f"ip={token_ip or '-'}, imp={imp_str}, backend={backend}) -> {save_path.name}"
+                )
+                self.root.after(0, _apply)
+            except Exception as exc:
+                err_txt = str(exc)
+                self._log(f"[Browser Session Error] {err_txt}")
+                self.root.after(
+                    0,
+                    lambda msg=err_txt: self.lbl_proxy_status.configure(
+                        text=f"❌ Захват сессии: {msg[:95]}",
+                        text_color="#ef4444",
+                    ),
+                )
+            finally:
+                self.root.after(0, lambda: self.btn_capture_cookies.configure(state="normal"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _clear_session_credentials(self) -> None:
+        self.entry_cookies.delete(0, "end")
+        self.entry_wbaas.delete(0, "end")
+        self.entry_ua.delete(0, "end")
+        own_path = _get_base_dir() / "storage" / "own_cookies.json"
+        try:
+            if own_path.exists():
+                own_path.unlink()
+        except Exception:
+            pass
+        self._save_ui_to_config()
+        self.lbl_proxy_status.configure(
+            text="🧹 Cookies / WBAAS / User-Agent очищены (готово к работе через RU прокси или новому захвату)",
+            text_color="#94a3b8",
+        )
+        self._log("[Session] Cookies, x-wbaas-token, User-Agent и own_cookies.json очищены.")
 
     def _test_telegram(self) -> None:
         cfg = self._save_ui_to_config()

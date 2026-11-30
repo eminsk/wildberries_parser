@@ -14,6 +14,7 @@ from typing import List, Optional
 from wb_parser import __version__
 from wb_parser.client import WBClient, filter_products
 from wb_parser.config import DEFAULT_DEST, DEST_CODES, DOCS_URL, ISSUES_URL, TELEGRAM_CHANNEL_URL
+from wb_parser.cookies import load_own_cookies_bundle, save_own_cookies_bundle
 from wb_parser.export import rank_results_to_excel, reviews_to_excel, to_csv, to_excel, to_json, to_jsonl
 from wb_parser.models import WBProduct
 from wb_parser.shards import calculate_feedback_shard, extract_nm_id
@@ -71,14 +72,41 @@ def _build_client(args: argparse.Namespace) -> WBClient:
     dest_val = getattr(args, "dest", DEFAULT_DEST)
     if isinstance(dest_val, str) and dest_val in DEST_CODES:
         dest_val = DEST_CODES[dest_val]
+
+    cookies_arg = getattr(args, "cookies", None) or os.getenv("WB_COOKIES")
+    cookies_file = getattr(args, "cookies_file", None) or os.getenv("WB_COOKIES_FILE")
+    user_agent = getattr(args, "user_agent", None) or os.getenv("WB_USER_AGENT")
+    wbaas_token = getattr(args, "wbaas_token", None) or os.getenv("WB_WBAAS_TOKEN")
+    fingerprint = None
+
+    bundle_path: Optional[Path] = None
+    if cookies_file:
+        bundle_path = Path(cookies_file)
+    elif cookies_arg and str(cookies_arg).strip().lower().endswith(".json") and Path(str(cookies_arg).strip()).is_file():
+        bundle_path = Path(str(cookies_arg).strip())
+        cookies_arg = None
+
+    if bundle_path and bundle_path.is_file():
+        b_cookies, b_ua, b_fp, b_wbaas = load_own_cookies_bundle(bundle_path)
+        if b_cookies and not cookies_arg:
+            cookies_arg = b_cookies
+        if b_ua and not user_agent:
+            user_agent = b_ua
+        if b_fp:
+            fingerprint = b_fp
+        if b_wbaas and not wbaas_token:
+            wbaas_token = b_wbaas
+
     return WBClient(
         dest=int(dest_val),
         proxy=getattr(args, "proxy", None) or os.getenv("WB_PROXY"),
         proxies=getattr(args, "proxies", None) or os.getenv("WB_PROXIES"),
         proxy_change_url=getattr(args, "proxy_change_url", None) or os.getenv("WB_PROXY_CHANGE_URL"),
         mobileproxy_key=getattr(args, "mobileproxy_key", None) or os.getenv("WB_MOBILEPROXY_KEY"),
-        cookies=getattr(args, "cookies", None) or os.getenv("WB_COOKIES"),
-        wbaas_token=getattr(args, "wbaas_token", None) or os.getenv("WB_WBAAS_TOKEN"),
+        cookies=cookies_arg,
+        wbaas_token=wbaas_token,
+        user_agent=user_agent,
+        fingerprint=fingerprint,
         tracker_db=getattr(args, "db", None),
     )
 
@@ -89,8 +117,10 @@ def _add_network_args(subparser: argparse.ArgumentParser, *, db_default: Optiona
     subparser.add_argument("--proxies", default=None, help="Multi-proxy list (comma/newline separated, .txt file, or WB_PROXIES)")
     subparser.add_argument("--proxy-change-url", default=None, help="Mobile proxy rotation URL")
     subparser.add_argument("--mobileproxy-key", default=None, help="MobileProxy.rent/space API rotation key")
-    subparser.add_argument("--cookies", default=None, help="Optional browser Cookie header string")
+    subparser.add_argument("--cookies", default=None, help="Optional browser Cookie header string or .json bundle")
+    subparser.add_argument("--cookies-file", default=None, help="Optional saved own_cookies.json session bundle path")
     subparser.add_argument("--wbaas-token", default=None, help="Optional x-wbaas-token header")
+    subparser.add_argument("--user-agent", default=None, help="Optional matching browser User-Agent")
     subparser.add_argument("--db", default=db_default, help="SQLite price history path")
 
 
@@ -386,9 +416,56 @@ def main(argv: Optional[List[str]] = None) -> int:
     bot_p.add_argument("--no-feedbacks", action="store_true", help="Skip sharded feedbacks enrichment")
     _add_network_args(bot_p)
 
+    # 14. cookies
+    ck_p = subparsers.add_parser(
+        "cookies",
+        help="Capture Wildberries browser cookies, x_wbaas_token & matching User-Agent into JSON bundle",
+    )
+    ck_p.add_argument(
+        "--url",
+        default="https://www.wildberries.ru/catalog/0/search.aspx?search=%D0%BA%D1%80%D0%BE%D1%81%D1%81%D0%BE%D0%B2%D0%BA%D0%B8",
+        help="Target Wildberries page URL",
+    )
+    ck_p.add_argument("--wait", type=int, default=90, help="Seconds to wait for WBAAS / user check")
+    ck_p.add_argument("--headless", action="store_true", help="Launch browser headlessly")
+    ck_p.add_argument("-o", "--output", default="storage/own_cookies.json", help="Output JSON bundle path")
+    _add_network_args(ck_p, db_default=None)
+
     args = parser.parse_args(argv)
     if not args.command:
         parser.print_help()
+        return 0
+
+    if args.command == "cookies":
+        from wb_parser.browser import harvest_wb_session
+
+        sess = harvest_wb_session(
+            args.url,
+            headless=args.headless,
+            proxy=args.proxy or os.getenv("WB_PROXY"),
+            wait_seconds=args.wait,
+        )
+        out_path = save_own_cookies_bundle(
+            args.output,
+            cookies=sess.get("cookies", ""),
+            wbaas_token=sess.get("wbaas_token"),
+            user_agent=sess.get("user_agent"),
+            fingerprint={"impersonate": sess.get("impersonate")},
+        )
+        print(
+            json.dumps(
+                {
+                    "ok": bool(sess.get("count")),
+                    "saved": str(out_path),
+                    "cookies_count": sess.get("count", 0),
+                    "has_wbaas_token": bool(sess.get("wbaas_token")),
+                    "impersonate": sess.get("impersonate"),
+                    "backend": sess.get("backend"),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return 0
 
     if args.command == "gui":

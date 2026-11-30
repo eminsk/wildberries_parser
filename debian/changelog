@@ -1,3 +1,16 @@
+python-wb-sdk-pro (2.6.3-1) unstable; urgency=medium
+
+  * Release v2.6.3: Port avito-sdk native Safari iOS / Chrome TLS parity, clean
+    headers, thread-local session isolation, curl(77) CA recovery, MobileProxySpace
+    helper, and own_cookies.json bundles; add [browser] / zero-dependency Chrome/Edge
+    CDP + Selenium capture for x_wbaas_token + WB cookies with auth-proxy tunnel;
+    add `wb-parser cookies` CLI subcommand & GUI Rank diagnostics/error cards
+    (including space/URL/colon line parsing and clear-session button); speed up
+    SEARCH_ENDPOINTS & __internal preset catalog routing; and fix Python 3.8
+    isolated test compatibility.
+
+ -- eminsk <M_N_Nik@yahoo.com>  Mon, 30 Nov 2026 00:32:00 +0000
+
 python-wb-sdk-pro (2.6.2-1) unstable; urgency=medium
 
   * Release v2.6.2: Upgrade g4f to >=9.0.3 with live model scanning & non-chat

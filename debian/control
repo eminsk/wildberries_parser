@@ -25,6 +25,6 @@ Description: All-in-One Wildberries SDK, Free/Paid AI Engine, CLI & MCP Server
  dynamic basket-01..65+ upstreams routing, feedbacks1/2 sharding, WB Wallet
  pricing engine, Search Rank Tracker, Smart Review Analyzer (offline NLP,
  free g4f/Ollama, and paid OpenAI/DeepSeek/OpenRouter/ProxyAPI/Groq APIs),
- SQLite price tracking, Telegram alerts, Excel/CSV/JSON export, 12-command CLI
+ SQLite price tracking, Telegram alerts, Excel/CSV/JSON export, 14-command CLI
  (wb-parser / wb-sdk), and 9-tool MCP Server (wb-mcp). Optional free g4f AI
  uses [ai] and Desktop GUI (wb-gui) requires [gui].

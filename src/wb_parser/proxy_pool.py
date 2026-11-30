@@ -16,11 +16,71 @@ from urllib.parse import quote, unquote, urlparse
 DEFAULT_MIN_INTERVAL = 4.0
 DEFAULT_COOLDOWN_SECONDS = 60.0
 DEFAULT_MAX_COOLDOWN_SECONDS = 900.0
-DEFAULT_IMPERSONATE_POOL: Tuple[str, ...] = (
-    "chrome136",
-    "chrome131",
-    "chrome124",
+
+_PREFERRED_SAFARI_IOS_PROFILES: Tuple[str, ...] = (
     "safari184_ios",
+    "safari180_ios",
+    "safari172_ios",
+    "safari260_ios",
+    "safari18_0_ios",
+    "safari17_2_ios",
+)
+_FALLBACK_CHROME_PROFILES: Tuple[str, ...] = ("chrome136", "chrome131", "chrome124")
+
+
+def _discover_safari_ios_profiles() -> Tuple[str, ...]:
+    """Discover native Safari iOS TLS impersonations supported by installed curl_cffi."""
+    try:
+        from curl_cffi.requests import BrowserType
+
+        supported = {str(getattr(b, "value", b)) for b in BrowserType}
+        selected: List[str] = []
+        seen_canonical: Set[str] = set()
+        for candidate in _PREFERRED_SAFARI_IOS_PROFILES:
+            if candidate not in supported:
+                continue
+            canonical = candidate.replace("_", "")
+            if canonical in seen_canonical:
+                continue
+            seen_canonical.add(canonical)
+            selected.append(candidate)
+        if selected:
+            return tuple(selected)
+    except Exception:
+        pass
+    return ("safari184_ios", "safari180_ios", "safari172_ios")
+
+
+SAFARI_IOS_PROFILES: Tuple[str, ...] = _discover_safari_ios_profiles()
+_STABLE_SAFARI_IOS_PROFILES: Tuple[str, ...] = ("safari184_ios", "safari180_ios", "safari172_ios")
+
+
+def is_safari_impersonate(impersonate: Optional[str]) -> bool:
+    """Return True when the TLS impersonation profile targets Safari / iOS Safari."""
+    return bool(impersonate and str(impersonate).strip().lower().startswith("safari"))
+
+
+def pick_safari_ios_impersonate(exclude: Optional[str] = None) -> str:
+    """Pick a native Safari iOS impersonation profile, preferring stable iOS 18 profiles."""
+    stable = [p for p in _STABLE_SAFARI_IOS_PROFILES if p in SAFARI_IOS_PROFILES]
+    pool = stable if stable else list(SAFARI_IOS_PROFILES)
+    if exclude and len(pool) > 1:
+        filtered = [p for p in pool if p != exclude]
+        if filtered:
+            return random.choice(filtered)
+    if exclude and len(SAFARI_IOS_PROFILES) > 1:
+        fallback = [p for p in SAFARI_IOS_PROFILES if p != exclude]
+        if fallback:
+            return random.choice(fallback)
+    return pool[0]
+
+
+DEFAULT_IMPERSONATE_POOL: Tuple[str, ...] = tuple(
+    dict.fromkeys(
+        [p for p in _STABLE_SAFARI_IOS_PROFILES if p in SAFARI_IOS_PROFILES][:2]
+        + [SAFARI_IOS_PROFILES[0]]
+        + list(_FALLBACK_CHROME_PROFILES)
+    )
 )
 
 _SCHEME_RE = re.compile(r"^(https?|socks5h?|socks4)://", re.IGNORECASE)
@@ -79,7 +139,7 @@ def _is_masked_secret(secret: str) -> bool:
     s = secret.strip()
     if not s:
         return False
-    if "***" in s or "****" in s:
+    if "***" in s or "****" in s or "**" in s:
         return True
     if len(s) >= 2 and set(s) == {"*"}:
         return True
@@ -520,8 +580,11 @@ __all__ = [
     "DEFAULT_MIN_INTERVAL",
     "ProxyPool",
     "ProxySlot",
+    "SAFARI_IOS_PROFILES",
     "has_masked_proxy_password",
+    "is_safari_impersonate",
     "mask_proxy_url",
     "normalize_proxy_url",
     "parse_proxy_list",
+    "pick_safari_ios_impersonate",
 ]

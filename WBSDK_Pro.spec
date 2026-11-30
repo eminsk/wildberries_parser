@@ -3,9 +3,9 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = [('src/wb_parser', 'wb_parser'), ('assets', 'assets')]
 binaries = []
-hiddenimports = ['_cffi_backend', 'customtkinter', 'PIL', 'httpx', 'openpyxl', 'requests', 'curl_cffi']
+hiddenimports = ['_cffi_backend', 'customtkinter', 'PIL', 'httpx', 'openpyxl', 'requests', 'curl_cffi', 'selenium', 'selenium_stealth']
 
-for pkg in ('customtkinter', 'certifi', 'curl_cffi', 'PIL', 'g4f'):
+for pkg in ('customtkinter', 'certifi', 'curl_cffi', 'PIL', 'g4f', 'selenium', 'selenium_stealth'):
     try:
         d, b, h = collect_all(pkg)
         datas += d

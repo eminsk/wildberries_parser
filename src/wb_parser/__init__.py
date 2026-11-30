@@ -16,7 +16,7 @@ Supports CPython 3.8-3.16, PyPy 3.8-3.12, and Free-Threaded No-GIL (3.13t-3.16t)
 
 from __future__ import annotations
 
-__version__ = "2.6.2"
+__version__ = "2.6.3"
 
 from wb_parser.ai import (
     AI_PROVIDER_PRESETS,
@@ -55,6 +55,15 @@ from wb_parser.exceptions import (
     WBRateLimitError,
     WBValidationError,
 )
+from wb_parser.cookies import (
+    build_sec_ch_ua_headers,
+    extract_cookies_bundle,
+    format_cookie_header,
+    infer_impersonate_from_ua,
+    load_own_cookies_bundle,
+    parse_cookie_header,
+    save_own_cookies_bundle,
+)
 from wb_parser.export import (
     rank_results_to_excel,
     reviews_to_excel,
@@ -65,6 +74,7 @@ from wb_parser.export import (
     to_jsonl,
 )
 from wb_parser.http import extract_wbaas_user_agent
+from wb_parser.mobileproxy import MobileProxySpace
 from wb_parser.models import (
     Feedback,
     FeedbackInfo,
@@ -76,11 +86,14 @@ from wb_parser.models import (
 )
 from wb_parser.proxy_pool import (
     DEFAULT_IMPERSONATE_POOL,
+    SAFARI_IOS_PROFILES,
     ProxyPool,
     ProxySlot,
     has_masked_proxy_password,
+    is_safari_impersonate,
     normalize_proxy_url,
     parse_proxy_list,
+    pick_safari_ios_impersonate,
 )
 from wb_parser.rank import RankResult, WBRankTracker
 from wb_parser.reviews import ReviewItem, ReviewSummary, SmartReviewAnalyzer
@@ -130,6 +143,7 @@ __all__ = [
     "Items",
     "MOBILEPROXY_FREE_TRIAL_URL",
     "MOBILEPROXY_REFERRAL_URL",
+    "MobileProxySpace",
     "ParseWB",
     "PriceRecord",
     "ProxyPool",
@@ -137,6 +151,7 @@ __all__ = [
     "RankResult",
     "ReviewItem",
     "ReviewSummary",
+    "SAFARI_IOS_PROFILES",
     "SmartReviewAnalyzer",
     "TelegramNotifier",
     "WBAntiBotError",
@@ -155,8 +170,10 @@ __all__ = [
     "WBWalletCalculator",
     "WalletPriceResult",
     "WalletSettings",
+    "build_sec_ch_ua_headers",
     "calculate_feedback_shard",
     "classify_target",
+    "extract_cookies_bundle",
     "extract_nm_id",
     "extract_seller_id",
     "extract_wbaas_user_agent",
@@ -164,22 +181,29 @@ __all__ = [
     "fetch_g4f_provider_models",
     "filter_products",
     "find_ai_provider",
+    "format_cookie_header",
     "generate_completion",
     "get_g4f_version",
     "has_masked_proxy_password",
+    "infer_impersonate_from_ua",
     "is_g4f_available",
+    "is_safari_impersonate",
     "list_ai_providers",
     "list_g4f_providers",
+    "load_own_cookies_bundle",
     "mask_proxy_url",
     "normalize_proxy_url",
     "normalize_tg_proxy",
+    "parse_cookie_header",
     "parse_proxy_list",
+    "pick_safari_ios_impersonate",
     "quick_scan_ai_providers",
     "rank_results_to_excel",
     "render_progress_bar",
     "render_telegram_progress_bar",
     "resolve_proxy_change_url",
     "reviews_to_excel",
+    "save_own_cookies_bundle",
     "test_ai_provider",
     "to_csv",
     "to_dataframe",

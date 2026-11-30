@@ -47,7 +47,6 @@ SEARCH_ENDPOINTS = (
     "https://www.wildberries.ru/__internal/u-search/exactmatch/ru/common/v18/search",
     "https://www.wildberries.ru/__internal/u-search/exactmatch/sng/common/v18/search",
     "https://www.wildberries.ru/__internal/u-search/exactmatch/ru/common/v13/search",
-    "https://search.wb.ru/exactmatch/ru/common/v4/search",
 )
 
 CARD_DETAIL_ENDPOINTS = (
@@ -90,6 +89,25 @@ def _resolve_preset_redirect(payload: Any) -> Optional[Tuple[str, str]]:
         return None
     encoded_shard = urllib.parse.quote(shard_key, safe="/")
     return f"https://catalog.wb.ru/catalog/{encoded_shard}/v2/catalog", preset_id
+
+
+def _resolve_preset_redirect_urls(payload: Any) -> Optional[Tuple[Tuple[str, ...], str]]:
+    """Return ordered preset catalog endpoints (`__internal` v4 + legacy `catalog.wb.ru`) and preset ID."""
+    resolved = _resolve_preset_redirect(payload)
+    if resolved is None:
+        return None
+    legacy_url, preset_id = resolved
+    data = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else {}
+    shard_key = str(
+        (payload.get("shardKey") if isinstance(payload, dict) else "") or data.get("shardKey") or ""
+    ).strip()
+    if shard_key:
+        encoded_shard = urllib.parse.quote(shard_key, safe="/")
+        return (
+            f"https://www.wildberries.ru/__internal/catalog/{encoded_shard}/v4/catalog",
+            legacy_url,
+        ), preset_id
+    return (legacy_url,), preset_id
 
 
 def _enrich_product_urls(router: BasketRouter, product: WBProduct, lang: str = "ru") -> WBProduct:
@@ -200,9 +218,10 @@ class WBClient:
         proxy_min_interval: Optional[float] = None,
         proxy_cooldown: float = 60.0,
         direct_min_interval: float = 1.0,
-        cookies: Optional[str] = None,
+        cookies: Optional[Union[str, Dict[str, str]]] = None,
         wbaas_token: Optional[str] = None,
         user_agent: Optional[str] = None,
+        fingerprint: Optional[Dict[str, Any]] = None,
         timeout: float = 12.0,
         max_retries: int = 3,
         force_ipv4: bool = True,
@@ -226,6 +245,7 @@ class WBClient:
             cookies=cookies,
             wbaas_token=wbaas_token,
             user_agent=user_agent,
+            fingerprint=fingerprint,
             timeout=timeout,
             max_retries=max_retries,
             force_ipv4=force_ipv4,
@@ -276,9 +296,22 @@ class WBClient:
         """Close underlying HTTP client resources."""
         self.transport.close()
 
-    def ping(self) -> Dict[str, Any]:
-        """Verify live CDN reachability and measure latency."""
-        return self.transport.ping(UPSTREAMS_URL)
+    def ping(self, *, probe_search: bool = False) -> Dict[str, Any]:
+        """Verify live CDN reachability (and optionally Search/Rank WBAAS status) and measure latency."""
+        info = self.transport.ping(UPSTREAMS_URL)
+        if probe_search:
+            search_probe_url = (
+                f"{SEARCH_ENDPOINTS[0]}?appType=1&curr={urllib.parse.quote(self.currency)}"
+                f"&dest={self.dest}&lang={urllib.parse.quote(self.lang)}"
+                f"&query=%D0%BA%D1%80%D0%BE%D1%81%D1%81%D0%BE%D0%B2%D0%BA%D0%B8"
+                "&resultset=catalog&sort=popular&spp=30&page=1"
+            )
+            s_info = self.transport.ping(search_probe_url)
+            info["search_ok"] = bool(s_info.get("ok"))
+            info["search_status_code"] = s_info.get("status_code", 0)
+            info["search_blocked"] = bool(s_info.get("blocked"))
+            info["search_error"] = s_info.get("error")
+        return info
 
     def sync_upstreams(self) -> int:
         """Fetch live shard routes from `cdn.wbbasket.ru/api/v3/upstreams` and update router."""
@@ -596,10 +629,9 @@ class WBClient:
             payload = self._get_json_with_fallbacks(active_endpoints, params=params)
             raw_items = _extract_products_list(payload)
             if not raw_items:
-                redirect = _resolve_preset_redirect(payload)
+                redirect = _resolve_preset_redirect_urls(payload)
                 if redirect is not None:
-                    catalog_url, preset_id = redirect
-                    active_endpoints = (catalog_url,)
+                    catalog_urls, preset_id = redirect
                     active_params = {
                         "appType": active_params.get("appType", 1),
                         "curr": active_params.get("curr", self.currency),
@@ -609,11 +641,25 @@ class WBClient:
                         "sort": active_params.get("sort", "popular"),
                         "spp": active_params.get("spp", 30),
                     }
-                    payload = self._get_json_with_fallbacks(
-                        active_endpoints,
-                        params={**active_params, "page": page},
-                    )
-                    raw_items = _extract_products_list(payload)
+                    last_cat_err: Optional[Exception] = None
+                    got_valid_json = False
+                    for cat_url in catalog_urls:
+                        try:
+                            cat_payload = self._get_json_with_fallbacks(
+                                (cat_url,),
+                                params={**active_params, "page": page},
+                            )
+                            got_valid_json = True
+                            raw_items = _extract_products_list(cat_payload)
+                            if raw_items:
+                                active_endpoints = (cat_url,)
+                                payload = cat_payload
+                                break
+                        except (WBAntiBotError, WBNetworkError, WBNotFoundError) as exc:
+                            last_cat_err = exc
+                            continue
+                    if not raw_items and not got_valid_json and last_cat_err is not None:
+                        raise last_cat_err
             if not raw_items:
                 break
 
@@ -666,9 +712,9 @@ class WBClient:
         payload = self._get_json_with_fallbacks(SEARCH_ENDPOINTS, params=params)
         raw_items = _extract_products_list(payload)
         if not raw_items:
-            redirect = _resolve_preset_redirect(payload)
+            redirect = _resolve_preset_redirect_urls(payload)
             if redirect is not None:
-                catalog_url, preset_id = redirect
+                catalog_urls, preset_id = redirect
                 cat_params = {
                     "appType": 1,
                     "curr": self.currency,
@@ -679,8 +725,20 @@ class WBClient:
                     "spp": 30,
                     "page": page,
                 }
-                payload = self._get_json_with_fallbacks((catalog_url,), params=cat_params)
-                raw_items = _extract_products_list(payload)
+                last_cat_err: Optional[Exception] = None
+                got_valid_json = False
+                for cat_url in catalog_urls:
+                    try:
+                        cat_payload = self._get_json_with_fallbacks((cat_url,), params=cat_params)
+                        got_valid_json = True
+                        raw_items = _extract_products_list(cat_payload)
+                        if raw_items:
+                            break
+                    except (WBAntiBotError, WBNetworkError, WBNotFoundError) as exc:
+                        last_cat_err = exc
+                        continue
+                if not raw_items and not got_valid_json and last_cat_err is not None:
+                    raise last_cat_err
         items: List[WBProduct] = []
         for raw in raw_items:
             prod = _enrich_product_urls(self.router, WBProduct.model_validate(raw), lang=self.lang)
@@ -827,9 +885,10 @@ class AsyncWBClient:
         proxy_min_interval: Optional[float] = None,
         proxy_cooldown: float = 60.0,
         direct_min_interval: float = 1.0,
-        cookies: Optional[str] = None,
+        cookies: Optional[Union[str, Dict[str, str]]] = None,
         wbaas_token: Optional[str] = None,
         user_agent: Optional[str] = None,
+        fingerprint: Optional[Dict[str, Any]] = None,
         timeout: float = 12.0,
         max_retries: int = 3,
         force_ipv4: bool = True,
@@ -853,6 +912,7 @@ class AsyncWBClient:
             cookies=cookies,
             wbaas_token=wbaas_token,
             user_agent=user_agent,
+            fingerprint=fingerprint,
             timeout=timeout,
             max_retries=max_retries,
             force_ipv4=force_ipv4,
@@ -905,11 +965,24 @@ class AsyncWBClient:
     async def close(self) -> None:
         await self.transport.close()
 
-    async def ping(self) -> Dict[str, Any]:
-        """Asynchronously check live CDN reachability and ProxyPool health."""
-        if hasattr(self.transport, "ping"):
-            return await self.transport.ping(UPSTREAMS_URL)
-        return {"ok": False, "error": "Transport does not implement ping()"}
+    async def ping(self, *, probe_search: bool = False) -> Dict[str, Any]:
+        """Asynchronously check live CDN reachability (and optionally Search/Rank WBAAS status)."""
+        if not hasattr(self.transport, "ping"):
+            return {"ok": False, "error": "Transport does not implement ping()"}
+        info = await self.transport.ping(UPSTREAMS_URL)
+        if probe_search:
+            search_probe_url = (
+                f"{SEARCH_ENDPOINTS[0]}?appType=1&curr={urllib.parse.quote(self.currency)}"
+                f"&dest={self.dest}&lang={urllib.parse.quote(self.lang)}"
+                f"&query=%D0%BA%D1%80%D0%BE%D1%81%D1%81%D0%BE%D0%B2%D0%BA%D0%B8"
+                "&resultset=catalog&sort=popular&spp=30&page=1"
+            )
+            s_info = await self.transport.ping(search_probe_url)
+            info["search_ok"] = bool(s_info.get("ok"))
+            info["search_status_code"] = s_info.get("status_code", 0)
+            info["search_blocked"] = bool(s_info.get("blocked"))
+            info["search_error"] = s_info.get("error")
+        return info
 
     async def sync_upstreams(self) -> int:
         payload = await self.transport.get_json(UPSTREAMS_URL)
@@ -1082,10 +1155,9 @@ class AsyncWBClient:
             payload = await self._get_json_with_fallbacks(active_endpoints, params=params)
             raw_items = _extract_products_list(payload)
             if not raw_items:
-                redirect = _resolve_preset_redirect(payload)
+                redirect = _resolve_preset_redirect_urls(payload)
                 if redirect is not None:
-                    catalog_url, preset_id = redirect
-                    active_endpoints = (catalog_url,)
+                    catalog_urls, preset_id = redirect
                     active_params = {
                         "appType": active_params.get("appType", 1),
                         "curr": active_params.get("curr", self.currency),
@@ -1095,11 +1167,25 @@ class AsyncWBClient:
                         "sort": active_params.get("sort", "popular"),
                         "spp": active_params.get("spp", 30),
                     }
-                    payload = await self._get_json_with_fallbacks(
-                        active_endpoints,
-                        params={**active_params, "page": page},
-                    )
-                    raw_items = _extract_products_list(payload)
+                    last_cat_err: Optional[Exception] = None
+                    got_valid_json = False
+                    for cat_url in catalog_urls:
+                        try:
+                            cat_payload = await self._get_json_with_fallbacks(
+                                (cat_url,),
+                                params={**active_params, "page": page},
+                            )
+                            got_valid_json = True
+                            raw_items = _extract_products_list(cat_payload)
+                            if raw_items:
+                                active_endpoints = (cat_url,)
+                                payload = cat_payload
+                                break
+                        except (WBAntiBotError, WBNetworkError, WBNotFoundError) as exc:
+                            last_cat_err = exc
+                            continue
+                    if not raw_items and not got_valid_json and last_cat_err is not None:
+                        raise last_cat_err
             if not raw_items:
                 break
 
@@ -1151,9 +1237,9 @@ class AsyncWBClient:
         payload = await self._get_json_with_fallbacks(SEARCH_ENDPOINTS, params=params)
         raw_items = _extract_products_list(payload)
         if not raw_items:
-            redirect = _resolve_preset_redirect(payload)
+            redirect = _resolve_preset_redirect_urls(payload)
             if redirect is not None:
-                catalog_url, preset_id = redirect
+                catalog_urls, preset_id = redirect
                 cat_params = {
                     "appType": 1,
                     "curr": self.currency,
@@ -1164,8 +1250,20 @@ class AsyncWBClient:
                     "spp": 30,
                     "page": page,
                 }
-                payload = await self._get_json_with_fallbacks((catalog_url,), params=cat_params)
-                raw_items = _extract_products_list(payload)
+                last_cat_err: Optional[Exception] = None
+                got_valid_json = False
+                for cat_url in catalog_urls:
+                    try:
+                        cat_payload = await self._get_json_with_fallbacks((cat_url,), params=cat_params)
+                        got_valid_json = True
+                        raw_items = _extract_products_list(cat_payload)
+                        if raw_items:
+                            break
+                    except (WBAntiBotError, WBNetworkError, WBNotFoundError) as exc:
+                        last_cat_err = exc
+                        continue
+                if not raw_items and not got_valid_json and last_cat_err is not None:
+                    raise last_cat_err
         items: List[WBProduct] = []
         for raw in raw_items:
             prod = _enrich_product_urls(self.router, WBProduct.model_validate(raw), lang=self.lang)

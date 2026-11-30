@@ -1,5 +1,5 @@
 context:
-  version: "2.6.2"
+  version: "2.6.3"
 
 package:
   name: wb-sdk-pro
@@ -7,7 +7,7 @@ package:
 
 source:
   url: https://pypi.org/packages/source/w/wb-sdk-pro/wb_sdk_pro-${{ version }}.tar.gz
-  sha256: 381bc5b2dd45d35322ab3e3de66ecfc99e01809555bece8812256eeaf3a1134a
+  sha256: 141259cc76ab355438da00065022e8e1b59e6bfd57481da1854b98ed92778543
 
 build:
   number: 0

@@ -1,26 +1,26 @@
 """
-Resilient HTTP Transport Layer for Wildberries SDK Pro (Sync & Async).
+Resilient HTTP Transport Layer for Wildberries SDK Pro (Sync & Async), aligned with `avito-sdk`.
 
 Features:
-- Multi-profile TLS/HTTP2 fingerprinting via `curl_cffi` with transparent fallback to `httpx` -> `requests`.
-- Auto-rotation across verified TLS profiles (`chrome136`, `chrome131`, `chrome124`, `safari184_ios`) avoiding unstable profiles.
-- Automatic `x-wbaas-token` User-Agent & `sec-ch-ua*` client-hint extraction for strict WBAAS alignment.
-- Forced IPv4 routing (`CURLOPT_IPRESOLVE_V4` / `local_address='0.0.0.0'`) to avoid stalled CDN IPv6 routes on Windows.
+- Multi-profile TLS/HTTP2 fingerprinting via `curl_cffi` prioritizing verified Safari iOS profiles
+  (`safari184_ios`, `safari180_ios`, `safari172_ios`) with Chrome fallbacks (`chrome136`, `chrome131`, `chrome124`).
+- Clean native `curl_cffi` headers (never overwrites `Accept-Language`, `User-Agent`, or `sec-ch-ua*` unless
+  explicit `wbaas_token` / `user_agent` / browser `fingerprint` requires strict WBAAS alignment).
+- Thread-local session isolation (`threading.local` + generation counter) for CPython No-GIL & PyPy.
+- Forced IPv4 routing (`CURLOPT_IPRESOLVE_V4` / `local_address='0.0.0.0'`) + Windows 8.3 `get_ca_bundle()` + `curl(77)` recovery.
 - Multi-proxy LRU `ProxyPool` with 6-format normalization, per-proxy pacing, exponential WAF cooldown & failover.
-- Exponential backoff with jitter + MobileProxy IP rotation (`proxy_change_url`) with full session/cookie discard.
-- Direct-IP anti-abuse guard: polite direct pacing and bounded single retry after session discard + TLS reset.
-- Clean classification of WBAAS gateway blocks (498 / 403 / 439) without attempting PoW bypasses.
+- MobileProxy IP rotation with cooldown reset + bounded direct-IP anti-abuse retries.
 """
 
 from __future__ import annotations
 
 import asyncio
-import base64
 from dataclasses import dataclass
 import logging
+import os
 from pathlib import Path
 import random
-import re
+import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
@@ -41,6 +41,12 @@ try:
 except ImportError:  # pragma: no cover
     std_requests = None  # type: ignore[assignment]
 
+from wb_parser.cookies import (
+    build_sec_ch_ua_headers,
+    extract_wbaas_user_agent,
+    infer_impersonate_from_ua,
+    parse_cookie_header,
+)
 from wb_parser.exceptions import (
     WBAntiBotError,
     WBNetworkError,
@@ -53,9 +59,11 @@ from wb_parser.proxy_pool import (
     ProxyPool,
     ProxySlot,
     has_masked_proxy_password,
+    is_safari_impersonate,
     mask_proxy_url,
     normalize_proxy_url,
     parse_proxy_list,
+    pick_safari_ios_impersonate,
 )
 
 try:
@@ -67,95 +75,76 @@ except ImportError:  # pragma: no cover
 
 logger = logging.getLogger("wb_parser.http")
 
-# libcurl option constants for IPv4 preference and fast connect failover
 _CURLOPT_IPRESOLVE = 113
 _CURL_IPRESOLVE_V4 = 1
 _CURLOPT_CONNECTTIMEOUT_MS = 156
 
+DEFAULT_DESKTOP_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+)
+
 DEFAULT_HEADERS: Dict[str, str] = {
     "Accept": "*/*",
     "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
-    "Origin": "https://www.wildberries.ru",
     "Referer": "https://www.wildberries.ru/",
 }
 
-_FALLBACK_CFFI_PROFILES: Tuple[str, ...] = ("chrome131", "chrome124", "chrome110")
-_CHROME_UA_RE = re.compile(r"(?:Chrome|CriOS)/(\d+)")
+_FALLBACK_CFFI_PROFILES: Tuple[str, ...] = ("safari184_ios", "chrome131", "chrome124")
 
 
-def parse_cookie_header(cookie_str: Optional[str]) -> Dict[str, str]:
-    """Parse a raw HTTP Cookie header string into a dict."""
-    if not cookie_str or not cookie_str.strip():
-        return {}
-    cookies: Dict[str, str] = {}
-    for part in cookie_str.split(";"):
-        if "=" in part:
-            key, val = part.split("=", 1)
-            key = key.strip()
-            if key:
-                cookies[key] = val.strip()
-    return cookies
-
-
-def extract_wbaas_user_agent(
-    wbaas_token: Optional[str] = None,
-    cookies: Optional[Union[str, Dict[str, str]]] = None,
-) -> Optional[str]:
-    """Extract embedded User-Agent from a dot-separated ``x_wbaas_token`` JWT-like payload, if present."""
-    token = (wbaas_token or "").strip()
-    if not token and cookies:
-        if isinstance(cookies, dict):
-            token = str(cookies.get("x_wbaas_token") or "").strip()
-        else:
-            parsed = parse_cookie_header(str(cookies))
-            token = (parsed.get("x_wbaas_token") or "").strip()
-    if not token:
-        return None
-    parts = token.split(".")
-    for segment in parts[1:]:
-        payload = segment.strip()
-        if len(payload) < 16 or "|" in payload:
-            continue
-        padding = len(payload) % 4
-        if padding:
-            payload += "=" * (4 - padding)
+def _normalize_ca_path(path: str) -> str:
+    """Normalize CA bundle path using Windows 8.3 short paths when non-ASCII chars exist."""
+    if sys.platform == "win32" and not all(ord(c) < 128 for c in path):
         try:
-            decoded = base64.b64decode(payload).decode("utf-8", errors="ignore")
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(1024)
+            if ctypes.windll.kernel32.GetShortPathNameW(path, buf, 1024) > 0:
+                short_path = buf.value
+                if short_path and os.path.isfile(short_path) and all(ord(c) < 128 for c in short_path):
+                    return short_path
         except Exception:
-            continue
-        if "|" not in decoded:
-            continue
-        subparts = decoded.split("|")
-        if len(subparts) >= 3:
-            candidate = subparts[2].strip()
-            if candidate and ("Mozilla/" in candidate or "AppleWebKit/" in candidate):
-                return candidate
-    return None
+            pass
+    return path
 
 
-def build_sec_ch_ua_headers(user_agent: Optional[str]) -> Dict[str, str]:
-    """Derive coherent Chromium ``sec-ch-ua*`` client hints matching a User-Agent."""
-    if not user_agent:
-        return {}
-    m = _CHROME_UA_RE.search(user_agent)
-    if not m:
-        return {}
-    ver = m.group(1)
-    low = user_agent.lower()
-    is_mobile = "mobile" in low or "android" in low
-    if "android" in low:
-        platform = '"Android"'
-    elif "mac os" in low or "macintosh" in low:
-        platform = '"macOS"'
-    elif "linux" in low:
-        platform = '"Linux"'
-    else:
-        platform = '"Windows"'
-    return {
-        "sec-ch-ua": f'"Not A(Brand";v="99", "Google Chrome";v="{ver}", "Chromium";v="{ver}"',
-        "sec-ch-ua-mobile": "?1" if is_mobile else "?0",
-        "sec-ch-ua-platform": platform,
-    }
+def get_ca_bundle() -> Union[str, bool]:
+    """Locate valid CA certificate bundle, guarding against PyInstaller/`_MEIPASS` & Windows curl(77)."""
+    for env_var in ("SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE"):
+        path = os.environ.get(env_var)
+        if path and os.path.isfile(path):
+            return _normalize_ca_path(path)
+    try:
+        import certifi
+
+        cert_path = certifi.where()
+        if cert_path and os.path.isfile(cert_path):
+            return _normalize_ca_path(cert_path)
+    except Exception:
+        pass
+    if hasattr(sys, "_MEIPASS"):
+        mei_path = os.path.join(getattr(sys, "_MEIPASS"), "certifi", "cacert.pem")
+        if os.path.isfile(mei_path):
+            return _normalize_ca_path(mei_path)
+    return True
+
+
+def _is_curl_77_error(err_msg: str) -> bool:
+    low = err_msg.lower()
+    return "(77)" in low or "certificate verify locations" in low or "trust anchors" in low
+
+
+def _merge_headers_ci(base: Dict[str, str], overrides: Dict[str, str]) -> Dict[str, str]:
+    merged = dict(base)
+    for k, v in overrides.items():
+        if v is None:
+            continue
+        k_low = str(k).lower()
+        for existing in [ek for ek in merged if str(ek).lower() == k_low]:
+            del merged[existing]
+        merged[str(k)] = str(v)
+    return merged
 
 
 @dataclass
@@ -184,14 +173,16 @@ class BaseWBTransport:
         proxy_change_url: Optional[str] = None,
         proxy_min_interval: Optional[float] = None,
         proxy_cooldown: float = 60.0,
-        direct_min_interval: float = 1.0,
-        cookies: Optional[str] = None,
+        direct_min_interval: float = 1.5,
+        cookies: Optional[Union[str, Dict[str, str]]] = None,
         wbaas_token: Optional[str] = None,
         user_agent: Optional[str] = None,
+        fingerprint: Optional[Dict[str, Any]] = None,
         timeout: float = 12.0,
         max_retries: int = 3,
         force_ipv4: bool = True,
         impersonate: str = "auto",
+        verify: Union[str, bool, None] = None,
     ) -> None:
         raw_proxy = proxy.strip() if proxy and proxy.strip() else None
         self.proxy_change_url = (
@@ -245,7 +236,10 @@ class BaseWBTransport:
             else:
                 self.proxy = None
 
-        self.cookies_dict = parse_cookie_header(cookies)
+        if isinstance(cookies, dict):
+            self.cookies_dict = {str(k): str(v) for k, v in cookies.items() if k and v is not None}
+        else:
+            self.cookies_dict = parse_cookie_header(cookies)
         self.wbaas_token = wbaas_token.strip() if wbaas_token and wbaas_token.strip() else None
         if self.wbaas_token:
             if self.wbaas_token.startswith("x_wbaas_token="):
@@ -256,58 +250,115 @@ class BaseWBTransport:
 
         token_ua = extract_wbaas_user_agent(self.wbaas_token, self.cookies_dict)
         self.user_agent = (user_agent.strip() if user_agent and user_agent.strip() else None) or token_ua
+        self.fingerprint: Dict[str, Any] = dict(fingerprint) if isinstance(fingerprint, dict) else {}
         self.timeout = float(timeout)
         self.max_retries = max(1, int(max_retries))
         self.force_ipv4 = bool(force_ipv4)
         self.direct_min_interval = max(0.0, float(direct_min_interval))
         self.impersonate_mode = (impersonate or "auto").strip() or "auto"
+        self._auto_impersonate = self.impersonate_mode.lower() in ("auto", "safari_ios", "ios")
+        self._using_fp_impersonate = False
         self._tls_idx = 0
         self.impersonate = (
-            DEFAULT_IMPERSONATE_POOL[0]
-            if self.impersonate_mode.lower() == "auto"
-            else self.impersonate_mode
+            pick_safari_ios_impersonate() if self._auto_impersonate else self.impersonate_mode
         )
+        self._sync_profile_from_fingerprint()
+        self.verify: Union[str, bool] = get_ca_bundle() if verify is None else verify
         self.ip_rotations: int = 0
         self._direct_lock = threading.Lock()
         self._last_direct_ts: float = 0.0
+
+    def _sync_profile_from_fingerprint(self) -> None:
+        fp_imp = self.fingerprint.get("impersonate") if isinstance(self.fingerprint, dict) else None
+        if isinstance(fp_imp, str) and fp_imp.strip():
+            self.impersonate = fp_imp.strip()
+            self._using_fp_impersonate = True
+        else:
+            self._using_fp_impersonate = False
+            if self._auto_impersonate:
+                if self.user_agent:
+                    inferred = infer_impersonate_from_ua(self.user_agent)
+                    if inferred:
+                        self.impersonate = inferred
+                        return
+                if not is_safari_impersonate(self.impersonate):
+                    self.impersonate = pick_safari_ios_impersonate()
+            else:
+                self.impersonate = self.impersonate_mode
+
+        fp_headers = self.fingerprint.get("headers") if isinstance(self.fingerprint, dict) else None
+        if not self.user_agent and isinstance(fp_headers, dict):
+            for hk, hv in fp_headers.items():
+                if str(hk).lower() == "user-agent" and hv:
+                    self.user_agent = str(hv).strip()
+                    break
 
     @property
     def has_proxy_pool(self) -> bool:
         return self.proxy_pool is not None and len(self.proxy_pool) > 0
 
     def _next_impersonate(self, slot: Optional[ProxySlot] = None) -> str:
-        if self.impersonate_mode.lower() != "auto":
-            return self.impersonate_mode
-        self._tls_idx = (self._tls_idx + 1) % len(DEFAULT_IMPERSONATE_POOL)
-        chosen = DEFAULT_IMPERSONATE_POOL[self._tls_idx]
+        if not self._auto_impersonate or self._using_fp_impersonate:
+            return self.impersonate
+        pool = DEFAULT_IMPERSONATE_POOL or ("safari184_ios", "chrome136", "chrome131")
+        self._tls_idx = (self._tls_idx + 1) % len(pool)
+        chosen = pool[self._tls_idx]
+        if chosen == self.impersonate and len(pool) > 1:
+            self._tls_idx = (self._tls_idx + 1) % len(pool)
+            chosen = pool[self._tls_idx]
         self.impersonate = chosen
         if slot is not None:
             slot.impersonate = chosen
         return chosen
 
     def _effective_impersonate(self, slot: Optional[ProxySlot] = None) -> str:
-        if self.impersonate_mode.lower() != "auto":
-            return self.impersonate_mode
+        if self._using_fp_impersonate or not self._auto_impersonate:
+            return self.impersonate
         if slot is not None and slot.impersonate:
             return slot.impersonate
         return self.impersonate
 
-    def build_headers(self, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
-        headers = dict(DEFAULT_HEADERS)
-        if self.user_agent:
-            headers["User-Agent"] = self.user_agent
-            headers.update(build_sec_ch_ua_headers(self.user_agent))
-        elif not CURL_CFFI_AVAILABLE:
-            default_ua = (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
-            )
-            headers["User-Agent"] = default_ua
-            headers.update(build_sec_ch_ua_headers(default_ua))
+    def build_headers(
+        self,
+        extra: Optional[Dict[str, str]] = None,
+        *,
+        impersonate: Optional[str] = None,
+        url: Optional[str] = None,
+    ) -> Dict[str, str]:
+        fp_headers = (
+            self.fingerprint.get("headers")
+            if isinstance(self.fingerprint, dict) and isinstance(self.fingerprint.get("headers"), dict)
+            else {}
+        )
+        has_custom_profile = bool(self.user_agent or fp_headers)
+
+        if CURL_CFFI_AVAILABLE and not has_custom_profile:
+            headers: Dict[str, str] = {
+                "Accept": "*/*",
+                "Referer": "https://www.wildberries.ru/",
+            }
+        elif has_custom_profile:
+            headers = dict(DEFAULT_HEADERS)
+            if fp_headers:
+                headers = _merge_headers_ci(headers, {str(k): str(v) for k, v in fp_headers.items()})
+            if self.user_agent:
+                headers["User-Agent"] = self.user_agent
+                ch_hints = build_sec_ch_ua_headers(self.user_agent)
+                if ch_hints:
+                    headers = _merge_headers_ci(headers, ch_hints)
+            if url and "wildberries.ru/__internal" in url.lower():
+                headers.setdefault("sec-fetch-dest", "empty")
+                headers.setdefault("sec-fetch-mode", "cors")
+                headers.setdefault("sec-fetch-site", "same-origin")
+        else:
+            headers = dict(DEFAULT_HEADERS)
+            headers["User-Agent"] = DEFAULT_DESKTOP_UA
+            headers = _merge_headers_ci(headers, build_sec_ch_ua_headers(DEFAULT_DESKTOP_UA))
+
         if self.wbaas_token:
             headers["x-wbaas-token"] = self.wbaas_token
         if extra:
-            headers.update(extra)
+            headers = _merge_headers_ci(headers, extra)
         return headers
 
     def _raise_for_status(self, resp: HttpResponse, url: str) -> None:
@@ -343,7 +394,7 @@ class BaseWBTransport:
             if self._last_direct_ts <= 0:
                 self._last_direct_ts = now
                 return 0.0
-            target = self._last_direct_ts + self.direct_min_interval
+            target = self._last_direct_ts + self.direct_min_interval + random.uniform(0.1, 0.4)
             if target > now:
                 wait = target - now
                 self._last_direct_ts = target
@@ -370,34 +421,93 @@ class BaseWBTransport:
             "timeout": self.timeout,
             "proxies": proxies,
             "curl_options": curl_opts,
+            "verify": self.verify,
         }
 
 
 class SyncWBTransport(BaseWBTransport):
-    """Synchronous transport with verified TLS fingerprinting, ProxyPool failover & IPv4 routing."""
+    """Thread-safe synchronous transport with Safari iOS / Chrome TLS, ProxyPool failover & IPv4 routing."""
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._session_lock = threading.RLock()
+        self._thread_local = threading.local()
+        self._session_generation: int = 0
         self._cffi_sessions: Dict[Tuple[Optional[str], str], Any] = {}
         self._httpx_clients: Dict[Optional[str], Any] = {}
         self._requests_sessions: Dict[Optional[str], Any] = {}
         self._get_or_create_client(self.proxy, self.impersonate)
 
+    def _tl_buckets(self) -> Tuple[Dict[Tuple[Optional[str], str], Any], Dict[Optional[str], Any], Dict[Optional[str], Any]]:
+        gen = getattr(self._thread_local, "generation", -1)
+        if gen != self._session_generation or not hasattr(self._thread_local, "cffi"):
+            for attr in ("cffi", "httpx", "req"):
+                old_map = getattr(self._thread_local, attr, None)
+                if isinstance(old_map, dict):
+                    for obj in list(old_map.values()):
+                        if obj is not None:
+                            try:
+                                obj.close()
+                            except Exception:
+                                pass
+                    old_map.clear()
+            self._thread_local.cffi = {}
+            self._thread_local.httpx = {}
+            self._thread_local.req = {}
+            self._thread_local.generation = self._session_generation
+        return self._thread_local.cffi, self._thread_local.httpx, self._thread_local.req
+
     @property
     def _cffi_session(self) -> Any:
-        return self._cffi_sessions.get((self.proxy, self.impersonate))
+        cffi_map, _, _ = self._tl_buckets()
+        return cffi_map.get((self.proxy, self.impersonate)) or self._cffi_sessions.get((self.proxy, self.impersonate))
 
     @property
     def _httpx_client(self) -> Any:
-        return self._httpx_clients.get(self.proxy)
+        _, httpx_map, _ = self._tl_buckets()
+        return httpx_map.get(self.proxy) or self._httpx_clients.get(self.proxy)
 
     @property
     def _requests_session(self) -> Any:
-        return self._requests_sessions.get(self.proxy)
+        _, _, req_map = self._tl_buckets()
+        return req_map.get(self.proxy) or self._requests_sessions.get(self.proxy)
 
     def _init_clients(self) -> None:
         self._get_or_create_client(self.proxy, self.impersonate)
+
+    def apply_fingerprint(
+        self,
+        fingerprint: Optional[Dict[str, Any]] = None,
+        user_agent: Optional[str] = None,
+        cookies: Optional[Union[str, Dict[str, str]]] = None,
+        wbaas_token: Optional[str] = None,
+    ) -> None:
+        """Apply updated cookies, `x-wbaas-token`, User-Agent, and fingerprint and recycle sessions."""
+        with self._session_lock:
+            if fingerprint is not None:
+                self.fingerprint = dict(fingerprint) if isinstance(fingerprint, dict) else {}
+            if cookies:
+                parsed = cookies if isinstance(cookies, dict) else parse_cookie_header(cookies)
+                self.cookies_dict.update(parsed)
+            if wbaas_token is not None:
+                tok = wbaas_token.strip()
+                if tok.startswith("x_wbaas_token="):
+                    tok = tok.split("=", 1)[1].strip()
+                self.wbaas_token = tok or None
+                if self.wbaas_token:
+                    self.cookies_dict["x_wbaas_token"] = self.wbaas_token
+            elif "x_wbaas_token" in self.cookies_dict:
+                self.wbaas_token = self.cookies_dict["x_wbaas_token"]
+
+            tok_ua = extract_wbaas_user_agent(self.wbaas_token, self.cookies_dict)
+            if user_agent is not None:
+                self.user_agent = user_agent.strip() or tok_ua
+            elif tok_ua:
+                self.user_agent = tok_ua
+            self._sync_profile_from_fingerprint()
+            self._session_generation += 1
+            self.close()
+            self._init_clients()
 
     def _create_cffi_session(self, proxy: Optional[str], impersonate: str) -> Any:
         assert cffi_requests is not None
@@ -417,55 +527,66 @@ class SyncWBTransport(BaseWBTransport):
         raise last_exc or RuntimeError("Failed to create curl_cffi session")
 
     def _get_or_create_client(self, proxy: Optional[str], impersonate: str) -> Tuple[str, Any]:
-        with self._session_lock:
-            if CURL_CFFI_AVAILABLE and cffi_requests is not None:
-                key = (proxy, impersonate)
-                sess = self._cffi_sessions.get(key)
-                if sess is None:
-                    sess = self._create_cffi_session(proxy, impersonate)
+        cffi_map, httpx_map, req_map = self._tl_buckets()
+        if CURL_CFFI_AVAILABLE and cffi_requests is not None:
+            key = (proxy, impersonate)
+            sess = cffi_map.get(key)
+            if sess is None:
+                sess = self._create_cffi_session(proxy, impersonate)
+                cffi_map[key] = sess
+                with self._session_lock:
                     self._cffi_sessions[key] = sess
-                return "cffi", sess
-            if httpx is not None:  # pragma: no cover
-                client = self._httpx_clients.get(proxy)
-                if client is None:
-                    transport = httpx.HTTPTransport(local_address="0.0.0.0") if self.force_ipv4 else None
-                    client = httpx.Client(
-                        http2=HTTP2_AVAILABLE,
-                        timeout=httpx.Timeout(self.timeout),
-                        proxy=proxy,
-                        transport=transport,
-                        cookies=self.cookies_dict or None,
-                    )
+            elif self.cookies_dict:
+                sess.cookies.update(self.cookies_dict)
+            return "cffi", sess
+        if httpx is not None:  # pragma: no cover
+            client = httpx_map.get(proxy)
+            if client is None:
+                transport = httpx.HTTPTransport(local_address="0.0.0.0") if self.force_ipv4 else None
+                client = httpx.Client(
+                    http2=HTTP2_AVAILABLE,
+                    timeout=httpx.Timeout(self.timeout),
+                    proxy=proxy,
+                    transport=transport,
+                    cookies=self.cookies_dict or None,
+                    verify=self.verify,
+                )
+                httpx_map[proxy] = client
+                with self._session_lock:
                     self._httpx_clients[proxy] = client
-                return "httpx", client
-            if std_requests is not None:  # pragma: no cover
-                sess = self._requests_sessions.get(proxy)
-                if sess is None:
-                    sess = std_requests.Session()
-                    if self.cookies_dict:
-                        sess.cookies.update(self.cookies_dict)
-                    if proxy:
-                        sess.proxies.update({"http": proxy, "https": proxy})
+            return "httpx", client
+        if std_requests is not None:  # pragma: no cover
+            sess = req_map.get(proxy)
+            if sess is None:
+                sess = std_requests.Session()
+                sess.verify = self.verify
+                if self.cookies_dict:
+                    sess.cookies.update(self.cookies_dict)
+                if proxy:
+                    sess.proxies.update({"http": proxy, "https": proxy})
+                req_map[proxy] = sess
+                with self._session_lock:
                     self._requests_sessions[proxy] = sess
-                return "requests", sess
-            raise RuntimeError("Install `httpx` or `requests` to perform HTTP requests")
+            return "requests", sess
+        raise RuntimeError("Install `httpx` or `requests` to perform HTTP requests")
 
     def _close_proxy_session(self, proxy: Optional[str]) -> None:
-        with self._session_lock:
-            for key in [k for k in list(self._cffi_sessions) if k[0] == proxy]:
-                obj = self._cffi_sessions.pop(key, None)
+        cffi_map, httpx_map, req_map = self._tl_buckets()
+        for mp in (cffi_map, self._cffi_sessions):
+            for key in [k for k in list(mp) if k[0] == proxy]:
+                obj = mp.pop(key, None)
                 if obj is not None:
                     try:
                         obj.close()
                     except Exception:
                         pass
-            for mapping in (self._httpx_clients, self._requests_sessions):
-                obj = mapping.pop(proxy, None)
-                if obj is not None:
-                    try:
-                        obj.close()
-                    except Exception:
-                        pass
+        for mp in (httpx_map, req_map, self._httpx_clients, self._requests_sessions):
+            obj = mp.pop(proxy, None)
+            if obj is not None:
+                try:
+                    obj.close()
+                except Exception:
+                    pass
 
     def _raw_get(
         self,
@@ -478,20 +599,30 @@ class SyncWBTransport(BaseWBTransport):
     ) -> HttpResponse:
         target_proxy = self.proxy if proxy is None else proxy
         target_imp = self.impersonate if impersonate is None else impersonate
-        kind, client = self._get_or_create_client(target_proxy, target_imp)
-        req_headers = self.build_headers(headers)
-        if kind == "cffi":
-            r = client.get(url, params=params, headers=req_headers)
-        elif kind == "httpx":
-            r = client.get(url, params=params, headers=req_headers)
-        else:
-            r = client.get(url, params=params, headers=req_headers, timeout=self.timeout)
-        return HttpResponse(
-            status_code=r.status_code,
-            text=r.text,
-            content=r.content,
-            headers={k.lower(): v for k, v in r.headers.items()},
-        )
+        for ssl_retry in range(2):
+            kind, client = self._get_or_create_client(target_proxy, target_imp)
+            req_headers = self.build_headers(headers, impersonate=target_imp, url=url)
+            try:
+                if kind == "cffi":
+                    r = client.get(url, params=params, headers=req_headers)
+                elif kind == "httpx":
+                    r = client.get(url, params=params, headers=req_headers)
+                else:
+                    r = client.get(url, params=params, headers=req_headers, timeout=self.timeout)
+                return HttpResponse(
+                    status_code=r.status_code,
+                    text=r.text,
+                    content=r.content,
+                    headers={k.lower(): v for k, v in r.headers.items()},
+                )
+            except Exception as exc:
+                if ssl_retry == 0 and _is_curl_77_error(str(exc)) and self.verify is not False:
+                    logger.warning("curl(77) CA bundle error detected — switching transport verify=False.")
+                    self.verify = False
+                    self._close_proxy_session(target_proxy)
+                    continue
+                raise
+        raise WBNetworkError(f"Request failed for {url}")  # pragma: no cover
 
     def rotate_proxy(
         self,
@@ -515,7 +646,10 @@ class SyncWBTransport(BaseWBTransport):
                 if status_code < 400:
                     self.ip_rotations += 1
                     self._close_proxy_session(target_proxy)
+                    if self.proxy_pool is not None:
+                        self.proxy_pool.reset_cooldowns()
                     self._next_impersonate()
+                    self._init_clients()
                 logger.info(f"Proxy IP rotation requested: HTTP {status_code}")
                 time.sleep(2.0)
                 return status_code < 400
@@ -658,9 +792,10 @@ class SyncWBTransport(BaseWBTransport):
         raise last_exc or WBNetworkError(f"All proxies in pool failed or cooling down for {url}")
 
     def _tls_name(self) -> str:
-        if self._cffi_sessions or (CURL_CFFI_AVAILABLE and cffi_requests is not None):
+        cffi_map, httpx_map, _ = self._tl_buckets()
+        if cffi_map or self._cffi_sessions or (CURL_CFFI_AVAILABLE and cffi_requests is not None):
             return "curl_cffi"
-        if self._httpx_clients or httpx is not None:
+        if httpx_map or self._httpx_clients or httpx is not None:
             return "httpx"
         return "requests"
 
@@ -694,6 +829,7 @@ class SyncWBTransport(BaseWBTransport):
                 "tls": self._tls_name(),
                 "impersonate": target_imp,
                 "proxy": mask_proxy_url(target_proxy),
+                "has_wbaas_token": bool(self.wbaas_token),
                 "ip_rotations": self.ip_rotations,
             }
             if self.proxy_pool is not None:
@@ -713,6 +849,7 @@ class SyncWBTransport(BaseWBTransport):
                 "tls": self._tls_name(),
                 "impersonate": target_imp,
                 "proxy": mask_proxy_url(target_proxy),
+                "has_wbaas_token": bool(self.wbaas_token),
                 "ip_rotations": self.ip_rotations,
             }
             if self.proxy_pool is not None:
@@ -722,6 +859,16 @@ class SyncWBTransport(BaseWBTransport):
 
     def close(self) -> None:
         with self._session_lock:
+            for attr in ("cffi", "httpx", "req"):
+                tl_map = getattr(self._thread_local, attr, None)
+                if isinstance(tl_map, dict):
+                    for obj in list(tl_map.values()):
+                        if obj is not None:
+                            try:
+                                obj.close()
+                            except Exception:
+                                pass
+                    tl_map.clear()
             for mapping in (self._cffi_sessions, self._httpx_clients, self._requests_sessions):
                 for obj in list(mapping.values()):
                     if obj is not None:
@@ -747,6 +894,35 @@ class AsyncWBTransport(BaseWBTransport):
     @property
     def _httpx_client(self) -> Any:
         return self._httpx_clients.get(self.proxy)
+
+    async def apply_fingerprint(
+        self,
+        fingerprint: Optional[Dict[str, Any]] = None,
+        user_agent: Optional[str] = None,
+        cookies: Optional[Union[str, Dict[str, str]]] = None,
+        wbaas_token: Optional[str] = None,
+    ) -> None:
+        if fingerprint is not None:
+            self.fingerprint = dict(fingerprint) if isinstance(fingerprint, dict) else {}
+        if cookies:
+            parsed = cookies if isinstance(cookies, dict) else parse_cookie_header(cookies)
+            self.cookies_dict.update(parsed)
+        if wbaas_token is not None:
+            tok = wbaas_token.strip()
+            if tok.startswith("x_wbaas_token="):
+                tok = tok.split("=", 1)[1].strip()
+            self.wbaas_token = tok or None
+            if self.wbaas_token:
+                self.cookies_dict["x_wbaas_token"] = self.wbaas_token
+        elif "x_wbaas_token" in self.cookies_dict:
+            self.wbaas_token = self.cookies_dict["x_wbaas_token"]
+        tok_ua = extract_wbaas_user_agent(self.wbaas_token, self.cookies_dict)
+        if user_agent is not None:
+            self.user_agent = user_agent.strip() or tok_ua
+        elif tok_ua:
+            self.user_agent = tok_ua
+        self._sync_profile_from_fingerprint()
+        await self.close()
 
     async def _create_async_cffi_session(self, proxy: Optional[str], impersonate: str) -> Any:
         assert cffi_requests is not None
@@ -790,6 +966,7 @@ class AsyncWBTransport(BaseWBTransport):
                     proxy=target_proxy,
                     transport=transport,
                     cookies=self.cookies_dict or None,
+                    verify=self.verify,
                 )
                 self._httpx_clients[target_proxy] = client
             return "httpx", client
@@ -832,6 +1009,8 @@ class AsyncWBTransport(BaseWBTransport):
             if status_code < 400:
                 self.ip_rotations += 1
                 await self._close_proxy_session_async(target_proxy)
+                if self.proxy_pool is not None:
+                    self.proxy_pool.reset_cooldowns()
                 self._next_impersonate()
             await asyncio.sleep(2.0)
             return status_code < 400
@@ -848,15 +1027,27 @@ class AsyncWBTransport(BaseWBTransport):
         proxy: Optional[str] = None,
         impersonate: Optional[str] = None,
     ) -> HttpResponse:
-        _, client = await self._ensure_client(proxy=proxy, impersonate=impersonate)
-        req_headers = self.build_headers(headers)
-        r = await client.get(url, params=params, headers=req_headers)
-        return HttpResponse(
-            status_code=r.status_code,
-            text=r.text,
-            content=r.content,
-            headers={k.lower(): v for k, v in r.headers.items()},
-        )
+        target_proxy = self.proxy if proxy is None else proxy
+        target_imp = self.impersonate if impersonate is None else impersonate
+        for ssl_retry in range(2):
+            _, client = await self._ensure_client(proxy=target_proxy, impersonate=target_imp)
+            req_headers = self.build_headers(headers, impersonate=target_imp, url=url)
+            try:
+                r = await client.get(url, params=params, headers=req_headers)
+                return HttpResponse(
+                    status_code=r.status_code,
+                    text=r.text,
+                    content=r.content,
+                    headers={k.lower(): v for k, v in r.headers.items()},
+                )
+            except Exception as exc:
+                if ssl_retry == 0 and _is_curl_77_error(str(exc)) and self.verify is not False:
+                    logger.warning("Async curl(77) CA error detected — switching transport verify=False.")
+                    self.verify = False
+                    await self._close_proxy_session_async(target_proxy)
+                    continue
+                raise
+        raise WBNetworkError(f"Async request failed for {url}")  # pragma: no cover
 
     async def get_json(
         self,
@@ -1017,6 +1208,7 @@ class AsyncWBTransport(BaseWBTransport):
                 "bytes": len(resp.content),
                 "proxy": mask_proxy_url(target_proxy),
                 "impersonate": target_imp,
+                "has_wbaas_token": bool(self.wbaas_token),
                 "ip_rotations": self.ip_rotations,
             }
         except Exception as exc:
@@ -1029,6 +1221,7 @@ class AsyncWBTransport(BaseWBTransport):
                 "error": str(exc),
                 "proxy": mask_proxy_url(target_proxy),
                 "impersonate": target_imp,
+                "has_wbaas_token": bool(self.wbaas_token),
                 "ip_rotations": self.ip_rotations,
             }
 
