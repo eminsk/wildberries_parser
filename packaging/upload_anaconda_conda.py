@@ -271,7 +271,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("package", type=Path)
     args = parser.parse_args()
-    token = os.environ.get("ANACONDA_API_TOKEN")
+    token = os.environ.get("ANACONDA_API_TOKEN", "").strip()
     if not token:
         print("ANACONDA_API_TOKEN is not configured", file=sys.stderr)
         return 2
