@@ -1,0 +1,50 @@
+package:
+  name: wb-sdk-pro
+  version: 2.6.3
+
+source:
+  path: ..
+
+build:
+  number: 0
+  noarch: python
+  entry_points:
+    - wb-parser = wb_parser.cli:main
+    - wb-sdk = wb_parser.cli:main
+    - wb-gui = wb_parser.gui:main_gui
+    - wb-mcp = wb_parser.mcp_server:main_mcp
+  script: {{ PYTHON }} -m pip install . -vv --no-deps --no-build-isolation
+
+requirements:
+  host:
+    - python
+    - pip
+    - hatchling
+  run:
+    - python >=3.8
+    - httpx >=0.27.0
+    - h2
+    - openpyxl >=3.1.0
+    - requests >=2.31.0
+    - tomli >=2.0.0
+
+test:
+  imports:
+    - wb_parser
+  commands:
+    - wb-parser --help
+    - wb-sdk --help
+    - wb-mcp --help
+    - python -c "import wb_parser; assert wb_parser.__version__ == '2.6.3'"
+
+about:
+  home: https://github.com/eminsk/wildberries_parser
+  dev_url: https://github.com/eminsk/wildberries_parser
+  doc_url: https://github.com/eminsk/wildberries_parser#readme
+  license: MIT
+  license_file: LICENSE
+  summary: All-in-One Wildberries Sync/Async SDK, CLI, Native MCP Server, Free/Paid AI and Desktop GUI.
+
+extra:
+  recipe-maintainers:
+    - eminsk
