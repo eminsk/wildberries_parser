@@ -53,14 +53,14 @@ def _read_info(package: Path) -> Dict[str, bytes]:
 
 def _metadata(package: Path) -> Tuple[str, str, str, Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
     info = _read_info(package)
-    index = json.loads(info["info/index.json"])
+    index = dict(json.loads(info["info/index.json"]))
     recipe = json.loads(info["info/recipe.json"]) if "info/recipe.json" in info else {}
     about = recipe.get("about", {})
     if not about and "info/about.json" in info:
         about = json.loads(info["info/about.json"])
 
-    name = str(index["name"])
-    version = str(index["version"])
+    name = str(index.pop("name"))
+    version = str(index.pop("version"))
     subdir = str(index.get("subdir") or "noarch")
     platform = index.get("platform")
     machine = index.get("arch")
