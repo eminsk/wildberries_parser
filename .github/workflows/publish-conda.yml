@@ -29,7 +29,7 @@ jobs:
       - name: Install Conda build tools
         shell: bash -el {0}
         run: |
-          conda install --yes conda-build
+          conda install --yes conda-build conda-package-streaming requests
 
       - name: Read and validate package version
         shell: bash -el {0}
@@ -53,10 +53,13 @@ jobs:
             --no-anaconda-upload
 
       - name: Publish package to Anaconda Cloud
-        uses: anaconda/actions/upload-package@v0.3.1
-        with:
-          token: ${{ secrets.ANACONDA_API_TOKEN }}
-          channel: m_n_nik
-          packages: ./conda-dist/noarch/*.conda
-          package-type: conda
-          labels: main
+        shell: bash -el {0}
+        env:
+          ANACONDA_API_TOKEN: ${{ secrets.ANACONDA_API_TOKEN }}
+        run: |
+          mapfile -t packages < <(find conda-dist -type f -name '*.conda' -print)
+          if [[ "${#packages[@]}" -ne 1 ]]; then
+            echo "Expected exactly one Conda package, found ${#packages[@]}" >&2
+            exit 1
+          fi
+          python packaging/upload_anaconda_conda.py "${packages[0]}"
