@@ -29,7 +29,7 @@ jobs:
       - name: Install Conda build tools
         shell: bash -el {0}
         run: |
-          conda install --yes conda-build conda-package-streaming requests
+          conda install --yes conda-build anaconda-client
 
       - name: Read and validate package version
         shell: bash -el {0}
@@ -55,11 +55,19 @@ jobs:
       - name: Publish package to Anaconda Cloud
         shell: bash -el {0}
         env:
-          ANACONDA_API_TOKEN: ${{ secrets.ANACONDA_API_TOKEN }}
+          RAW_ANACONDA_API_TOKEN: ${{ secrets.ANACONDA_API_TOKEN }}
         run: |
+          export ANACONDA_API_TOKEN="$(printf '%s' "$RAW_ANACONDA_API_TOKEN" | tr -d '\r\n')"
+          if [[ -z "$ANACONDA_API_TOKEN" ]]; then
+            echo "ANACONDA_API_TOKEN GitHub secret is not configured" >&2
+            exit 1
+          fi
           mapfile -t packages < <(find conda-dist -type f -name '*.conda' -print)
           if [[ "${#packages[@]}" -ne 1 ]]; then
             echo "Expected exactly one Conda package, found ${#packages[@]}" >&2
             exit 1
           fi
-          python packaging/upload_anaconda_conda.py "${packages[0]}"
+          anaconda upload \
+            --user m_n_nik \
+            --label main \
+            "${packages[0]}"
