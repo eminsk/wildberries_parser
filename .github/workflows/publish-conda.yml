@@ -29,7 +29,7 @@ jobs:
       - name: Install Conda build tools
         shell: bash -el {0}
         run: |
-          conda install --yes conda-build anaconda-client
+          conda install --yes conda-build
 
       - name: Read and validate package version
         shell: bash -el {0}
@@ -53,22 +53,10 @@ jobs:
             --no-anaconda-upload
 
       - name: Publish package to Anaconda Cloud
-        shell: bash -el {0}
-        env:
-          ANACONDA_API_TOKEN: ${{ secrets.ANACONDA_API_TOKEN }}
-        run: |
-          if [[ -z "$ANACONDA_API_TOKEN" ]]; then
-            echo "ANACONDA_API_TOKEN GitHub secret is not configured" >&2
-            exit 1
-          fi
-          mapfile -t packages < <(
-            find conda-dist -type f \( -name '*.conda' -o -name '*.tar.bz2' \) -print
-          )
-          if [[ "${#packages[@]}" -eq 0 ]]; then
-            echo "No Conda package was produced" >&2
-            exit 1
-          fi
-          anaconda upload \
-            --user m_n_nik \
-            --label main \
-            "${packages[@]}"
+        uses: anaconda/actions/upload-package@v0.3.1
+        with:
+          token: ${{ secrets.ANACONDA_API_TOKEN }}
+          channel: m_n_nik
+          packages: ./conda-dist/noarch/*.conda
+          package-type: conda
+          labels: main
